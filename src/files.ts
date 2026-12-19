@@ -1,0 +1,216 @@
+import { cache, resume } from './cache.ts'
+import { canvas, rebuild, loadSample, starter, Studio, validate } from './studio.ts'
+import type { Project } from './studio.ts'
+import { bounded, type RestoreOptions } from './recovery.ts'
+import { library, type Card, type Painting } from './library.ts'
+
+const tabKey = 'drip.open'
+let halted = false
+let snapshots = Promise.resolve()
+let cachedLog: string | undefined
+let active: Studio | undefined
+
+type DocumentState = {
+  card?: Card
+  durable?: string
+  tail: Promise<boolean>
+  lastPreview: number
+  stalePreview?: boolean
+}
+const documents = new WeakMap<Studio, DocumentState>()
+function documentFor(studio: Studio) {
+  let state = documents.get(studio)
+  if (!state) {
+    state = { tail: Promise.resolve(true), lastPreview: -Infinity }
+    documents.set(studio, state)
+  }
+  return state
+}
+
+export const currentCard = (studio: Studio) => documentFor(studio).card
+
+function remember(id?: number) {
+  try {
+    if (id) sessionStorage.setItem(tabKey, String(id))
+    else sessionStorage.removeItem(tabKey)
+  } catch {} // The last saved painting still opens without sessionStorage.
+}
+
+export function activate(studio: Studio) {
+  active = studio
+  remember(currentCard(studio)?.id)
+}
+
+export async function loadPainting() {
+  await library.migrate()
+  let id = 0
+  try { id = Number(sessionStorage.getItem(tabKey)) } catch {}
+  return (id && await library.read(id)) || library.read()
+}
+
+// A stalled tile snapshot must never delay the next stroke log.
+function snapshot(studio: Studio, log: string, expected = log) {
+  snapshots = snapshots.then(async () => {
+    if (cachedLog === log || documentFor(studio).durable !== log || halted) return
+    if (await cache(studio, log, expected)) cachedLog = log
+  }).catch(() => {})
+}
+export function flushing() {
+  return bounded(snapshots, 2500).catch(() => {})
+}
+
+function preview(studio: Studio) {
+  try {
+    const { width, height } = studio.spec
+    const scale = 240 / Math.max(width, height)
+    return studio.composite(canvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))))
+      .toDataURL('image/jpeg', 0.78)
+  } catch {
+    return undefined
+  }
+}
+
+export function halt() {
+  halted = true
+}
+
+// Serialize writes per painting, including the revision check. Capture
+// the log before returning to the event loop (pagehide, switch, quit).
+export function saveLocal(studio: Studio, tiles = true, leaving = false): Promise<boolean> {
+  if (halted) return Promise.resolve(false)
+  const doc = documentFor(studio)
+  let log: string
+  try { log = JSON.stringify(studio.project) } catch { return Promise.resolve(false) }
+  const name = studio.spec.name
+  const now = performance.now()
+  const image = (leaving || now - doc.lastPreview >= 6000) && (doc.durable !== log || doc.stalePreview || !doc.card?.preview)
+    ? preview(studio) : undefined
+  if (image) doc.lastPreview = now
+  doc.tail = doc.tail.then(async () => {
+    if (halted) return false
+    if (doc.durable !== log) {
+      doc.card = await library.write(doc.card, { name, log, preview: image })
+      doc.durable = log
+      doc.stalePreview = !image
+      if (studio === active) remember(doc.card.id)
+    } else if (leaving && image && doc.card) {
+      const card = doc.card
+      await library.updatePreview(card, image).then(() => {
+        card.preview = image
+        doc.stalePreview = false
+      }).catch(() => {}) // A missing thumbnail doesn't invalidate a saved log.
+    }
+    if (tiles) snapshot(studio, log)
+    return true
+  }).catch(() => {
+    doc.lastPreview = -Infinity
+    return false
+  })
+  return doc.tail
+}
+
+export async function openLocal(saved?: Painting, options: RestoreOptions = {}) {
+  if (!saved) {
+    await loadSample()
+    return new Studio(starter)
+  }
+  const { log, card } = saved
+  const project: Project = JSON.parse(log)
+  validate(project)
+  if (project.spec.sample) await loadSample()
+  options.signal?.throwIfAborted()
+  const cached = await resume(project, options.signal).catch(() => undefined)
+  options.signal?.throwIfAborted()
+  const studio = cached
+    ? await rebuild(cached.studio, project, cached.tail, options)
+    : await rebuild(new Studio(project.spec), project, { extra: [], entries: project.log }, options)
+  options.signal?.throwIfAborted()
+  const doc = documentFor(studio)
+  doc.card = card
+  doc.durable = JSON.stringify(studio.project)
+  if (!cached || cached.refresh) snapshot(studio, doc.durable)
+  else cachedLog = doc.durable
+  return studio
+}
+
+export async function download(blob: Blob, name: string, signal?: AbortSignal) {
+  const native = window.webkit?.messageHandlers?.save
+  if (native) {
+    const reader = new FileReader()
+    await new Promise<void>((resolve, reject) => {
+      const cancel = () => reader.abort()
+      signal?.addEventListener('abort', cancel, { once: true })
+      reader.onloadend = () => signal?.removeEventListener('abort', cancel)
+      reader.onabort = () => reject(signal?.reason)
+      reader.onerror = () => reject(reader.error)
+      reader.onload = () => resolve()
+      reader.readAsDataURL(blob)
+    })
+    signal?.throwIfAborted()
+    native.postMessage({ name, data: reader.result })
+    return
+  }
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.download = name
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+}
+declare global {
+  interface Window {
+    dripSample?: string
+    dripCheckResume?: boolean
+    dripResumeTest?: Promise<string>
+    dripFlush?: () => Promise<boolean>
+    dripPressure?: [number, number, number, number]
+    dripForce?: number | null
+    dripPreciseScroll?: boolean
+    webkit?: { messageHandlers?: { save?: { postMessage: (body: unknown) => void } } }
+  }
+}
+
+// Replace the optional PNG pHYs chunk with 300 dpi (in pixels per meter).
+export async function printPNG(c: HTMLCanvasElement) {
+  const blob = await new Promise<Blob>((ok, fail) =>
+    c.toBlob((b) => (b ? ok(b) : fail(Error('PNG encoding failed')))),
+  )
+  const raw = new Uint8Array(await blob.arrayBuffer())
+  const chunk = new Uint8Array(21)
+  const view = new DataView(chunk.buffer)
+  view.setUint32(0, 9)
+  chunk.set([112, 72, 89, 115], 4)
+  view.setUint32(8, 11811)
+  view.setUint32(12, 11811)
+  chunk[16] = 1
+  let crc = 0xffffffff
+  for (const v of chunk.slice(4, 17)) {
+    crc ^= v
+    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
+  }
+  view.setUint32(17, ~crc)
+  const bytes = new DataView(raw.buffer)
+  const chunks: BlobPart[] = [raw.slice(0, 33), chunk]
+  for (let i = 33; i < raw.length;) {
+    const end = i + bytes.getUint32(i) + 12
+    if (bytes.getUint32(i + 4) !== 0x70485973) chunks.push(raw.slice(i, end))
+    i = end
+  }
+  return new Blob(chunks, { type: 'image/png' })
+}
+
+// Exercise the native persistent store without starting the painting clock
+// or writing the autosave. Only the reconstructible tile cache is refreshed.
+export async function checkResume() {
+  const saved = await loadPainting()
+  if (!saved) throw Error('No autosave found')
+  const start = performance.now()
+  const studio = await openLocal(saved)
+  studio.render()
+  const elapsed = Math.round(performance.now() - start)
+  await snapshots
+  if ((await loadPainting())?.log !== saved.log) throw Error('Autosave changed during check')
+  if (cachedLog !== documentFor(studio).durable) throw Error('Snapshot was not committed')
+  return 'Canvas ready in ' + elapsed + ' ms. Snapshot committed. Autosave unchanged.'
+}

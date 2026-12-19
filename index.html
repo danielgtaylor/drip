@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+    <meta name="theme-color" content="#f9f9f7">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <link rel="icon" type="image/png" sizes="48x48" href="./favicon.png?v=4">
+    <link rel="apple-touch-icon" sizes="180x180" href="./touch.png?v=4">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <title>Drip</title>
+  </head>
+  <body><div id="app"></div><script>
+    // The paint kernel is WebAssembly with SIMD. Without it the studio module
+    // fails before it can render, so say what is missing instead.
+    addEventListener('error', function (e) {
+      var app = document.getElementById('app')
+      var wasm = typeof WebAssembly == 'object'
+      if (app.firstChild || !e.error || (wasm && !(e.error instanceof WebAssembly.CompileError || e.error instanceof WebAssembly.LinkError))) return
+      var simd = wasm && WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11]))
+      var p = document.createElement('p')
+      p.style.cssText = 'max-width:30em;margin:30vh auto 0;padding:0 24px;font:16px/1.5 system-ui,sans-serif;text-align:center'
+      p.textContent = simd
+        ? 'Drip’s paint engine couldn’t start in this browser. Try a current Safari, Chrome, Edge or Firefox.'
+        : 'Drip needs WebAssembly SIMD, which this browser doesn’t support. Use Safari 16.4 or later, or a current Chrome, Edge or Firefox.'
+      app.append(p)
+    })
+  </script><script type="module" src="./src/main.tsx"></script></body>
+</html>

@@ -1,0 +1,39 @@
+name: Mac release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Check version and architecture
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
+          test "$GITHUB_REF_NAME" = "v$(plutil -extract CFBundleShortVersionString raw mac/Info.plist)"
+          test "$(uname -m)" = arm64
+      - run: npm ci
+      - run: npm test
+      - name: Build and verify Drip
+        run: |
+          npm run mac
+          codesign --verify --deep --strict build/Drip.app
+          ditto -c -k --norsrc --noextattr --keepParent build/Drip.app Drip-macOS.zip
+          shasum -a 256 Drip-macOS.zip > Drip-macOS.zip.sha256
+      - name: Publish the Mac download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Drip-macOS.zip Drip-macOS.zip.sha256 \
+            --verify-tag --latest --title "Drip $GITHUB_REF_NAME" --notes-file docs/release.md

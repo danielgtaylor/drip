@@ -1,0 +1,12 @@
+{
+  "name": "Drip",
+  "short_name": "Drip",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#ededea",
+  "theme_color": "#fdfdfc",
+  "icons": [
+    {"src":"install.png?v=4","sizes":"192x192","type":"image/png"},
+    {"src":"studio.png?v=4","sizes":"512x512","type":"image/png"}
+  ]
+}

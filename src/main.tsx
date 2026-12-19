@@ -1,0 +1,2036 @@
+import { Component, render } from 'preact'
+import type { ComponentChildren } from 'preact'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import {
+  ArrowDownToLine,
+  ArrowLeftRight,
+  Blend,
+  BookOpen,
+  ChevronRight,
+  CircleHelp,
+  CirclePause,
+  Clapperboard,
+  Droplet,
+  DropletOff,
+  Eraser,
+  FileImage,
+  FilePlus2,
+  FolderOpen,
+  Gauge,
+  GlassWater,
+  Hand,
+  Image,
+  Images,
+  Layers3,
+  Maximize,
+  Minus,
+  Paintbrush,
+  Pencil,
+  Pipette,
+  Plus,
+  Redo2,
+  Save,
+  Shield,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  Trash2,
+  Undo2,
+  Wind,
+  X,
+} from 'lucide'
+import type { IconNode } from 'lucide'
+import './style.css'
+import {
+  brushes,
+  clamp,
+  defaultBrush,
+  defaultLight,
+  defaultWater,
+  environments,
+  hasBristles,
+  paints,
+  papers,
+} from './materials.ts'
+import type { Brush, Environment, Medium, Paper, Point, Shape, Tool, Water } from './materials.ts'
+import { exportImage, printScales, type Format } from './print.ts'
+import { accelerate } from './gpu/replay.js'
+import { attach, warm } from './gpu/index.js'
+import { Studio, restore, starter } from './studio.ts'
+import type { Command, Spec } from './studio.ts'
+import { activate, checkResume, currentCard, download, flushing, halt, loadPainting, openLocal, saveLocal } from './files.ts'
+import { library, type Painting } from './library.ts'
+import { Gallery } from './Gallery.tsx'
+import {
+  OilSettings,
+  OilRack,
+  PickupStatus,
+  SmudgeModes,
+  bladeOrder,
+  selectPreset,
+  smearMode,
+  smearOrder,
+} from './OilSettings.tsx'
+import { canSetOil } from './oil.ts'
+import { pickupOnly } from './pickup.ts'
+import { dab, paperIcon, preview } from './swatches.ts'
+import { Btn, Chevron, Choice, Dial, Icon, Item, Panel, Range, Switch, TextField } from './controls.tsx'
+import type { Open, Popup, Show } from './controls.tsx'
+import { ColorChooser, colorName, Layers, NewPainting } from './dialogs.tsx'
+import { exampleFile, exampleFor, examples, type Example } from './examples.ts'
+import { Timelapse } from './Timelapse.tsx'
+import { fit, Surface } from './Surface.tsx'
+import type { Reference } from './Surface.tsx'
+import { FingerRange, penOnlySetting, pressureSettings, savePenOnly, savePressure } from './pressure.ts'
+import { PressurePanel } from './PressurePanel.tsx'
+import { tiltDegrees, tiltHandle } from './tilt.ts'
+
+const tools: [Tool, string, IconNode, string][] = [
+  ['paint', 'Paint', Paintbrush, 'B'],
+  ['wet', 'Wet', Droplet, 'W'],
+  ['lift', 'Lift', DropletOff, 'L'],
+  ['mask', 'Masking fluid', Shield, 'M'],
+  ['dry', 'Dry', Sun, 'D'],
+  ['blow', 'Blow', Wind, 'F'],
+  ['smudge', 'Smudge', Blend, 'S'],
+  ['erase', 'Erase', Eraser, 'E'],
+  ['sample', 'Pick color', Pipette, 'I'],
+  ['pan', 'Pan', Hand, 'H'],
+]
+const toolSizes: Record<Tool, number> = {
+  paint: defaultBrush.size, wet: 158, lift: 74, mask: 12, dry: 158, blow: 200,
+  smudge: 86, erase: 92, sample: 64, pan: 64,
+}
+const toolStrength = (tool: Tool) => tool === 'lift' || tool === 'smudge' ? defaultBrush.strength! : 100
+const defaultReferenceOpacity = 40
+const titles: Partial<Record<Popup, string>> = {
+  new: 'New painting',
+  replace: 'Open painting',
+  gallery: 'My paintings',
+  rename: 'Rename painting',
+  brush: 'Brushes',
+  tuning: 'Brush settings',
+  pressure: 'Brush pressure',
+  paper: 'Surface',
+  time: 'Water & drying',
+  tilt: 'Canvas tilt',
+  light: 'Lighting',
+  layers: 'Layers',
+  color: 'Color',
+  split: 'Split load',
+  reference: 'Reference',
+  replay: 'Timelapse',
+  help: 'Studio guide',
+  export: 'Export',
+  examples: 'Examples',
+}
+// Dialogs that cover the studio. Undo and Redo wait until they close.
+const modals: Popup[] = ['new', 'replace', 'gallery', 'replay', 'help', 'rename']
+const typing = (el: Element | null) => !!el?.matches('input:not([type=range]),select,textarea')
+// Set once the first stroke in this browser lifts.
+const paintedKey = 'drip.painted.v1'
+function paintedBefore() {
+  try {
+    return localStorage.getItem(paintedKey) !== null
+  } catch {
+    return false
+  }
+}
+
+// Why this page isn't autosaving, or '' while it is.
+type Off = '' | 'storage' | 'fault'
+type Destination = File | Spec | number
+const offText: Partial<Record<Off, string>> = {
+  storage: 'Can’t reach saved paintings. Save a project copy before closing Drip.',
+  fault: 'Something went wrong, so autosave stopped with your last autosave intact. Save project, then reload.',
+}
+// After an error the studio didn't expect, the painting may be half
+// changed, so it is never autosaved again in this session.
+let faulted = false
+let sync: (() => void) | undefined
+function fault(error: unknown) {
+  if (faulted || (error as Error | undefined)?.name === 'AbortError') return
+  faulted = true
+  halt()
+  sync?.()
+}
+// The painting on screen, for the error fallback's project copy.
+let shown: Studio | undefined
+
+// A render error would otherwise leave a blank window.
+class Boundary extends Component<{ children: ComponentChildren }, { failed?: boolean; copy?: string }> {
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  componentDidCatch(error: unknown) {
+    console.error(error)
+    fault(error)
+  }
+  render() {
+    if (!this.state.failed) return this.props.children
+    const copy = async () => {
+      try {
+        const blob = new Blob([JSON.stringify(shown!.project)], { type: 'application/json' })
+        await download(blob, shown!.spec.name + '.drip')
+      } catch {
+        this.setState({ copy: 'Couldn’t save a copy of this painting.' })
+      }
+    }
+    return (
+      <div class="loading">
+        <section class="card recovery">
+          <h2 role="alert">Something went wrong</h2>
+          <p>Your last autosave is kept as it was. Save a project copy of what was on screen, then reload.</p>
+          {this.state.copy && <p>{this.state.copy}</p>}
+          <button class="secondary" onClick={copy}>
+            Save a project copy
+          </button>
+          <button class="secondary" onClick={() => location.reload()}>
+            Reload
+          </button>
+        </section>
+      </div>
+    )
+  }
+}
+
+function App({ initial, warning, autosave }: { initial: Studio; warning: string; autosave: Off }) {
+  const [studio, setStudio] = useState(initial)
+  // Before anything else can throw.
+  shown = studio
+  const [brush, setBrush] = useState(defaultBrush)
+  const [tool, select] = useState<Tool>('paint')
+  const [space, setSpace] = useState(false)
+  const [view, setView] = useState(fit),
+    [scale, setScale] = useState(1)
+  const speed = studio.speed
+  const [open, panel] = useState<Open>()
+  // A failure or a risk to saved work stays until dismissed or replaced.
+  const [notice, setNotice] = useState({ text: warning, sticky: true })
+  const message = (text: string, sticky = false) => setNotice({ text, sticky })
+  const [off, setOff] = useState(autosave)
+  const [unsaved, setUnsaved] = useState(false)
+  const [opening, setOpening] = useState<Destination>()
+  const opener = useRef<AbortController>()
+  const [task, wait] = useState('')
+  const [rebuilding, setRebuilding] = useState('')
+  const busy = task || rebuilding
+  const [density, setDensity] = useState('1')
+  const [format, setFormat] = useState<Format>('png')
+  const [reference, setReference] = useState<Reference>()
+  const [compact, setCompact] = useState(false)
+  const [pickMode, setPickMode] = useState<'paint' | 'appearance'>('paint')
+  const [penOnly, requirePen] = useState(penOnlySetting)
+  const [pressure, setPressure] = useState(pressureSettings)
+  const [fingerRange] = useState(() => new FingerRange())
+  useEffect(() => savePressure(pressure), [pressure])
+  useEffect(() => savePenOnly(penOnly), [penOnly])
+  const [, bump] = useState(0)
+  const [rate, setRate] = useState<number>()
+  const [wet, isWet] = useState(studio.wet)
+  const drawing = useRef(false),
+    changed = useRef(false),
+    flowed = useRef(false)
+  const imageInput = useRef<HTMLInputElement>(null),
+    projectInput = useRef<HTMLInputElement>(null)
+  const file = useRef<HTMLDivElement>(null)
+  // Each medium keeps its tip and paint settings. Diameter and the primary color travel with you.
+  const recipes = useRef<Record<Medium, Brush>>({
+    watercolor: defaultBrush,
+    oil: { ...defaultBrush, medium: 'oil', shape: 'knife' },
+  })
+  const diameters = useRef({ rigger: 7, regular: defaultBrush.size })
+  const smudgeTips = useRef<Partial<Record<Medium, Shape>>>({})
+  const secondary = useRef('#fff0bf')
+  const sizes = useRef({ watercolor: { ...toolSizes }, oil: { ...toolSizes } })
+  const forces = useRef<Partial<Record<Tool, number>>>({})
+  const show: Show = (id) => async (e) => {
+    const anchor = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    const opener = e.currentTarget as Element
+    if (id === 'layers') {
+      await studio.live?.ready()
+      studio.render()
+    }
+    panel({id, anchor, opener})
+  }
+  const menu = (id: Popup) => panel({ id, anchor: file.current!.getBoundingClientRect() })
+  const close = () => {
+    panel(undefined)
+    setOpening(undefined)
+  }
+  const update = () => {
+    bump((n) => n + 1)
+    changed.current = true
+  }
+  // An unpainted sheet invites the first stroke, including the starter
+  // landscape, which is imported paint with an empty log. Any touch on the
+  // canvas puts the card away for the session.
+  const welcome = useRef<HTMLDivElement>(null),
+    greeted = useRef(false),
+    painted = useRef<boolean>()
+  painted.current ??= paintedBefore()
+  // An opened example says what to try until the canvas is touched or the
+  // painting is edited.
+  const [example, setExample] = useState<Example>()
+  const tip = useRef<HTMLDivElement>(null),
+    tried = useRef<Example>()
+  const greet = (e: PointerEvent) => {
+    if (!(e.target as Element).closest('.surface')) return
+    greeted.current = true
+    tried.current = example
+    // A stroke may be starting, so hide the cards without a render.
+    if (welcome.current) welcome.current.hidden = true
+    if (tip.current) tip.current.hidden = true
+  }
+  const lifted = () => {
+    update()
+    if (painted.current || studio.log.at(-1)?.command.kind !== 'stroke') return
+    painted.current = true
+    try {
+      localStorage.setItem(paintedKey, '1')
+    } catch {}
+  }
+  const change = (part: Partial<Brush>) => {
+    if (pickupOnly(brush) && (part.load || (part.shape && !hasBristles(part.shape)))) {
+      // Refill the tip as one action. Returning to zero starts empty.
+      studio.input.rinse()
+      update()
+    }
+    setBrush((b) => {
+      const next = { ...b, ...part }
+      if (next.medium === 'oil' && !next.load && !hasBristles(next.shape)) next.load = defaultBrush.load
+      return next
+    })
+  }
+  const rinse = () => {
+    if (drawing.current) return
+    studio.input.rinse()
+    update()
+    message('Brush rinsed')
+  }
+  const water = (part: Partial<Water>) => {
+    studio.water = { ...studio.water, ...part }
+    update()
+  }
+  const showWater = (visible: boolean) => {
+    studio.input.showWater(visible)
+    bump((n) => n + 1)
+  }
+  // A second finger, a pen beside a finger or a shortcut can reach the
+  // controls before the stroke lifts. Edits to the painting wait for it.
+  const act = (cmd: Command) => {
+    if (drawing.current) return false
+    studio.input.act(cmd)
+    update()
+    return true
+  }
+  const done = (cmd: Command) => {
+    if (act(cmd)) close()
+  }
+  const size = (n: number) => change({ size: Math.round(clamp(n, 1, 350)) })
+  // Touch has no cursor ring. While Size moves, outline the tip briefly
+  // at the centre of the canvas, at the current zoom.
+  const ring = useRef<HTMLDivElement>(null),
+    hideRing = useRef(0)
+  const showSize = (n: number) => {
+    size(n)
+    const el = ring.current!,
+      frame = document.querySelector('.frame')!.getBoundingClientRect()
+    const d = Math.max(5, Math.round(clamp(n, 1, 350)) * scale * view.zoom)
+    el.style.width = el.style.height = d + 'px'
+    el.style.transform =
+      'translate3d(' + (frame.x + frame.width / 2) + 'px,' + (frame.y + frame.height / 2) + 'px,0) translate(-50%, -50%)'
+    el.hidden = false
+    clearTimeout(hideRing.current)
+    hideRing.current = window.setTimeout(() => {
+      el.hidden = true
+    }, 600)
+  }
+  const zoom = (by: number) => {
+    const z = clamp(view.zoom * by, 0.25, 10)
+    setView({ x: (view.x * z) / view.zoom, y: (view.y * z) / view.zoom, zoom: z })
+  }
+  const selected = (next: Tool, medium = brush.medium, overrides: Partial<Brush> = {}) => {
+    if (next === 'mask') medium = 'watercolor'
+    const from = brush.medium
+    if (tool !== 'sample' && tool !== 'pan') {
+      sizes.current[from][tool] = brush.size
+      forces.current[tool] = brush.strength
+    }
+    recipes.current[from] = brush
+    sizes.current[medium].paint = sizes.current[from].paint
+    const recipe = recipes.current[medium]
+    setBrush({
+      ...recipe,
+      color: brush.color,
+      ...(overrides.color && pickupOnly(recipe) && { load: defaultBrush.load }),
+      size: sizes.current[medium][next],
+      strength: forces.current[next] ?? toolStrength(next),
+      ...overrides,
+    })
+    select(next)
+  }
+  const choose = (color: string, metal?: boolean) => {
+    if (tool !== 'paint') selected('paint')
+    change({ color, metallic: metal ?? brush.metallic, ...(pickupOnly(brush) && { load: defaultBrush.load }) })
+  }
+  const pick = async (p: Point) => {
+    await studio.live?.ready()
+    const material = pickMode === 'paint' && (studio.live ? await studio.live.material(p) : studio.material(p))
+    if (!material) {
+      choose(studio.sample(p), false)
+      change({ split: undefined })
+      return
+    }
+    selected('paint', material.medium, { ...material, split: undefined })
+  }
+  const moveHistory = async (direction: 'undo' | 'redo') => {
+    if (drawing.current) return
+    const stack = direction === 'undo' ? studio.history : studio.future
+    const replay = stack.at(-1)?.replay
+    if (replay) setRebuilding(direction === 'undo' ? 'Undoing edit…' : 'Redoing edit…')
+    try {
+      await studio.input[direction]()
+      update()
+    } catch {
+      message('Could not restore that edit. Your painting is unchanged.', true)
+    } finally {
+      if (replay) setRebuilding('')
+    }
+  }
+  const undo = () => moveHistory('undo')
+  const redo = () => moveHistory('redo')
+  useEffect(() => attach(studio, () => bump(n => n+1)), [studio])
+  const advance = useRef(true)
+  advance.current = !busy && open?.id !== 'replay'
+  useEffect(() => {
+    let raf = 0,
+      debt = 0,
+      last = performance.now(),
+      wasWet = studio.wet
+    isWet(wasWet)
+    setRate(undefined)
+    let start = last, steps = 0, painted = last, pending = 0
+    // Fast-forward can integrate several steps per display. A pen edit
+    // always gets the next frame, even over a large moving wash.
+    const batch = Math.min(4, speed)
+    // Short tasks leave gaps for pointer events. A large wash can span
+    // several display frames, while pen tiles are painted on the next one.
+    const queue = new MessageChannel()
+    let scheduled = false
+    const running = () =>
+      studio.wet && advance.current && speed > 0 && !studio.future.length && !document.hidden
+    function schedule() {
+      if (!scheduled && !studio.live?.blocked && running() && debt >= 1) {
+        scheduled = true
+        queue.port2.postMessage(0)
+      }
+    }
+    queue.port1.onmessage = () => {
+      scheduled = false
+      if (!running() || debt < 1) return
+      const deadline = performance.now() + (drawing.current ? 3 : 5)
+      // Drain pen edits immediately. During a large wash the animation
+      // frame owns shading so dirty tiles can coalesce across fluid steps.
+      if (studio.dirty && drawing.current) studio.render(deadline)
+      while (performance.now() < deadline && debt >= 1 && running()) {
+        if (!studio.input.advance(deadline)) break
+        debt--
+        steps++
+        pending++
+        flowed.current = true
+      }
+      schedule()
+    }
+    const tick = (now: number) => {
+      if (running()) {
+        debt = Math.min(Math.max(2, speed), debt + clamp(now - last, 0, 75) * speed * 0.032)
+        schedule()
+        if (now - start >= 700) {
+          const measured = (steps * 1000) / (32 * (now - start))
+          setRate(measured < speed * 0.9 ? Math.max(0.1, Math.round(measured * 10) / 10) : undefined)
+          start = now
+          steps = 0
+        }
+      } else {
+        debt = steps = 0
+        start = now
+      }
+      if (studio.wet !== wasWet) {
+        wasWet = studio.wet
+        isWet(wasWet)
+        if (!wasWet) setRate(undefined)
+      }
+      // If a whole step is already waiting, let it catch up before
+      // shading the same tiles again. Never delay a live pen mark.
+      const group = debt >= 1 ? Math.max(2, batch) : batch
+      if (studio.dirty && (drawing.current || !running() || !pending || pending >= group || now - painted >= 64)) {
+        studio.render(performance.now() + (drawing.current ? 4 : 7))
+        painted = now
+        pending = 0
+      }
+      last = now
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => {
+      cancelAnimationFrame(raf)
+      queue.port1.close()
+      queue.port2.close()
+    }
+  }, [studio, speed])
+
+  const pendingSave = useRef(0)
+  const failedSave = useRef(false)
+  const persist = async (tiles: boolean, leaving = false) => {
+    if (off || faulted) return false
+    const before = currentCard(studio)
+    pendingSave.current++
+    const ok = await saveLocal(studio, tiles, leaving)
+    if (shown !== studio) return ok
+    pendingSave.current--
+    failedSave.current = !ok
+    setUnsaved(!ok)
+    if (ok && before && before.id !== currentCard(studio)?.id)
+      message('Another tab changed this painting. Your copy is in My paintings.', true)
+    if (!ok) changed.current = true
+    return ok
+  }
+  useLayoutEffect(() => {
+    activate(studio)
+    pendingSave.current = 0
+    failedSave.current = false
+    setUnsaved(false)
+  }, [studio])
+  useEffect(() => {
+    let lastSnapshot = performance.now(), lastSave = lastSnapshot, unsnapped = false, cancelled = false
+    async function save(event?: Event) {
+      if (off || faulted || shown !== studio) return
+      if (flowed.current && (event || performance.now() - lastSave >= 3800)) changed.current = true
+      if (!changed.current && !(unsnapped && event) && !(event && studio.live?.blocked)) return
+      lastSave = performance.now()
+      flowed.current = false
+      const snapshot = !drawing.current && (Boolean(event) || !studio.wet || !!studio.future.length ||
+        !speed || lastSave - lastSnapshot >= 10000)
+      if (snapshot) lastSnapshot = lastSave
+      unsnapped = !snapshot
+      changed.current = !!studio.live?.blocked && !snapshot
+      const writing = persist(snapshot && !studio.live)
+      if (snapshot && studio.live) {
+        await studio.live.sync()
+        if (!cancelled && !drawing.current && shown === studio && await writing) await persist(true)
+      }
+    }
+    const id = window.setInterval(() => {
+      if (!drawing.current && !pendingSave.current) save()
+    }, 1300)
+    window.dripFlush = async () => {
+      if (!studio.log.length && !currentCard(studio) && !changed.current) return true
+      if (!await persist(false, true)) return false
+      await studio.live?.sync()
+      if (!await persist(true)) return false
+      await flushing()
+      return true
+    }
+    const warn = (e: BeforeUnloadEvent) => {
+      if ((off && studio.log.length) || failedSave.current || pendingSave.current || changed.current) {
+        e.preventDefault()
+        e.returnValue = true
+      }
+    }
+    window.addEventListener('beforeunload', warn)
+    window.addEventListener('pagehide', save)
+    window.addEventListener('drip-flush', save)
+    document.addEventListener('visibilitychange', save)
+    return () => {
+      cancelled = true
+      delete window.dripFlush
+      window.clearInterval(id)
+      window.removeEventListener('beforeunload', warn)
+      window.removeEventListener('pagehide', save)
+      window.removeEventListener('drip-flush', save)
+      document.removeEventListener('visibilitychange', save)
+    }
+  }, [studio, speed, off])
+  useEffect(() => {
+    sync = () => {
+      if (faulted) setOff('fault')
+    }
+    sync()
+    return () => { sync = undefined }
+  }, [])
+  useEffect(() => {
+    document.title = studio.spec.name + ' — Drip'
+  }, [studio.spec.name])
+  useEffect(() => {
+    if (!notice.text || notice.sticky) return
+    const t = window.setTimeout(() => message(''), 3200)
+    return () => clearTimeout(t)
+  }, [notice])
+  // Space holds the hand tool, unless Tab has moved to a button since the
+  // pointer was last used. Then Space presses that button as usual.
+  const tabbed = useRef(false)
+  // A shortcut immediately after closing a dialog or finishing an
+  // export must see the same busy state as the visible controls.
+  useLayoutEffect(() => {
+    const press = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (opener.current) cancelOpen()
+        close()
+        setCompact(false)
+        return
+      }
+      if (e.key === 'Tab') tabbed.current = true
+      if (typing(e.target as Element) || busy || drawing.current) return
+      const key = e.key.toLowerCase(),
+        mod = e.metaKey || e.ctrlKey
+      if (mod && key === 'n') menu('new')
+      else if (mod && key === 's') saveProject()
+      else if (open && modals.includes(open.id)) return
+      else if (mod && key === 'z') e.shiftKey ? redo() : undo()
+      else if (mod && key === 'y') redo()
+      else if (open) return
+      else if (key === ' ' && !(tabbed.current && document.activeElement instanceof HTMLButtonElement)) {
+        // Hold the repeats too, or a button clicked earlier presses itself.
+        if (!e.repeat) setSpace(true)
+      } else if (key === '[' || key === ']') {
+        const step = tool === 'mask' || (tool === 'paint' && brush.shape === 'rigger') ? 1 : 4
+        size(brush.size + (key === '[' ? -step : step))
+      }
+      else if (
+        !mod &&
+        brush.medium === 'oil' &&
+        /^Digit[1-5]$/.test(e.code) &&
+        (tool === 'paint' || tool === 'smudge')
+      ) {
+        const i = Number(e.code.at(-1)) - 1
+        if (tool === 'smudge' && brush.target !== 'wash' && smearOrder[i]) change(smearMode(smearOrder[i]))
+        else if (tool === 'paint' && e.shiftKey) change(selectPreset(i))
+        else if (tool === 'paint') change({ shape: 'knife', blade: bladeOrder[i] })
+      } else if (key === '0') setView(fit)
+      else if (key === '=' || key === '+') zoom(1.25)
+      else if (key === '-') zoom(0.8)
+      else if (key === '?') menu('help')
+      else if (key === 'r' && !mod && !e.repeat && (brush.dirty || pickupOnly(brush))) rinse()
+      else if (key === 'v' && !mod && !e.repeat) showWater(!studio.wetMap)
+      else if (!mod && tools.some((t) => t[3].toLowerCase() === key))
+        selected(tools.find((t) => t[3].toLowerCase() === key)![0])
+      else return
+      e.preventDefault()
+    }
+    const release = (e: KeyboardEvent) => {
+      if (e.key !== ' ' || !space) return
+      e.preventDefault()
+      setSpace(false)
+    }
+    const point = () => {
+      tabbed.current = false
+    }
+    const blur = () => setSpace(false)
+    window.addEventListener('keydown', press)
+    window.addEventListener('keyup', release)
+    window.addEventListener('pointerdown', point, true)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('keydown', press)
+      window.removeEventListener('keyup', release)
+      window.removeEventListener('pointerdown', point, true)
+      window.removeEventListener('blur', blur)
+    }
+  })
+  // On a small screen the paint controls open over the canvas. Focus moves
+  // in when they open from the keyboard and back to the button as they close.
+  useLayoutEffect(() => {
+    const aside = document.querySelector('.inspector')!
+    if (compact && tabbed.current) aside.querySelector<HTMLElement>('button')?.focus({ preventScroll: true })
+    else if (!compact && aside.contains(document.activeElement))
+      document.querySelector<HTMLElement>('.inspector-trigger')?.focus({ preventScroll: true })
+  }, [compact])
+
+  useEffect(() => {
+    function native(e: Event) {
+      if (busy || drawing.current) return
+      const command = (e as CustomEvent<string>).detail
+      switch (command) {
+        case 'new':
+        case 'help':
+        case 'replay':
+          menu(command)
+          break
+        case 'save':
+          saveProject()
+          break
+        case 'png':
+          menu('export')
+          break
+        case 'undo':
+        case 'redo':
+          // ⌘Z that the page leaves alone, in a dialog or a text field,
+          // still reaches the Mac menu and arrives here.
+          if (!(open && modals.includes(open.id)) && !typing(document.activeElement)) moveHistory(command)
+          break
+        case 'in':
+          zoom(1.25)
+          break
+        case 'out':
+          zoom(0.8)
+          break
+        case 'fit':
+          setView(fit)
+          break
+      }
+    }
+    function load(e: Event) {
+      if (busy || drawing.current) return
+      const { source, name } = (e as CustomEvent<{ source: string; name: string }>).detail
+      confirmOpen(new File([source], name))
+    }
+    // Left to the browser, a dropped file replaces the studio page.
+    function over(e: DragEvent) {
+      e.preventDefault()
+    }
+    function drop(e: DragEvent) {
+      e.preventDefault()
+      const f = e.dataTransfer?.files[0]
+      if (!f || busy || drawing.current) return
+      if (f.type.startsWith('image/')) addReference(f)
+      else if (/\.(drip|json)$/i.test(f.name) || f.type === 'application/json') confirmOpen(f)
+    }
+    window.addEventListener('drip-command', native)
+    window.addEventListener('drip-open', load)
+    window.addEventListener('dragover', over)
+    window.addEventListener('drop', drop)
+    return () => {
+      window.removeEventListener('drip-command', native)
+      window.removeEventListener('drip-open', load)
+      window.removeEventListener('dragover', over)
+      window.removeEventListener('drop', drop)
+    }
+  })
+  function confirmOpen(file: File) {
+    return switchPainting(file)
+  }
+  async function showGallery() {
+    if (drawing.current || busy) return
+    close()
+    wait('Finding paintings…')
+    try {
+      if (studio.log.length || currentCard(studio)) await persist(false, true)
+      menu('gallery')
+    } finally {
+      wait('')
+    }
+  }
+  async function saveProject(stay = false) {
+    const file = studio.spec.name + '.drip'
+    try {
+      await studio.live?.ready()
+      await download(new Blob([JSON.stringify(studio.project)], { type: 'application/json' }), file)
+      if (!stay) close()
+      if (!window.webkit?.messageHandlers?.save) message('Downloaded ' + file)
+    } catch {
+      message('Unable to save this Drip project', true)
+    }
+  }
+  // Switch without a prompt once this painting has committed. On failure
+  // keep it on screen unless the artist deliberately moves on.
+  async function switchPainting(to: Destination, discard = false) {
+    if (drawing.current || busy || opener.current) return
+    close()
+    const controller = (opener.current = new AbortController())
+    const { signal } = controller
+    advance.current = false
+    wait('Opening painting…')
+    try {
+      if (!discard && (studio.log.length || currentCard(studio))) {
+        if (!await persist(false, true)) {
+          if (!signal.aborted) {
+            setOpening(to)
+            menu('replace')
+          }
+          return
+        }
+      }
+      signal.throwIfAborted()
+      const options = {
+        accelerate, signal,
+        progress: (f: number) => signal.aborted || wait('Restoring painting · ' + Math.floor(f * 100) + '%'),
+      }
+      let next: Studio
+      if (typeof to === 'number') {
+        const saved = await library.read(to)
+        if (!saved) throw Error('Painting removed')
+        next = await openLocal(saved, options)
+      } else if (to instanceof File) {
+        next = await restore(JSON.parse(await to.text()), options)
+      } else {
+        next = new Studio(to)
+      }
+      signal.throwIfAborted()
+      setView(fit)
+      selected('paint')
+      setCompact(false)
+      setStudio(next)
+      setExample(to instanceof File ? exampleFor(to) : undefined)
+      tried.current = undefined
+      flowed.current = false
+      changed.current = to instanceof File
+    } catch {
+      if (!signal.aborted) message('Unable to open this painting. Your current painting is unchanged.', true)
+    } finally {
+      if (opener.current === controller) {
+        opener.current = undefined
+        wait('')
+      }
+    }
+  }
+  function cancelOpen() {
+    opener.current?.abort()
+    opener.current = undefined
+    wait('')
+  }
+  async function exportPainting() {
+    close()
+    wait('Preparing image…')
+    advance.current = false
+    try {
+      const file = await exportImage(studio, printScale, format, (p) => {
+        wait(p < 1 ? 'Rendering image · ' + Math.floor(p * 100) + '%' : 'Finishing image…')
+      })
+      await download(file, studio.spec.name + '.' + format)
+    } catch (error) {
+      console.warn(error)
+      message('Couldn’t export at this size. Try a smaller image or PNG.', true)
+    } finally {
+      wait('')
+    }
+  }
+  async function addReference(f: File) {
+    const src = URL.createObjectURL(f),
+      image = new window.Image()
+    image.src = src
+    try {
+      await image.decode()
+      if (reference) URL.revokeObjectURL(reference.src)
+      setReference({ src, opacity: defaultReferenceOpacity, overlay: false, grayscale: false })
+      setView(fit)
+      close()
+    } catch {
+      URL.revokeObjectURL(src)
+      message('Could not load this image', true)
+    }
+  }
+  const removeReference = () => {
+    if (reference) URL.revokeObjectURL(reference.src)
+    setReference(undefined)
+    setView(fit)
+    close()
+  }
+  const { name, width, height } = studio.spec
+  const scales = printScales(width, height)
+  const printScale = scales.includes(Number(density)) ? Number(density) : 1
+  const tilt = studio.tilt,
+    handle = tiltHandle(tilt)
+  const effectiveSpeed = studio.future.length && wet ? 0 : speed
+  const oil = brush.medium === 'oil'
+  const pickup = tool === 'paint' && pickupOnly(brush)
+  const settingOil = oil && tool === 'dry'
+  // Scrape temporarily borrows a knife. Returning to paint or bristles
+  // should bring the artist back to the tip they were working with.
+  const hasTip = tool === 'paint' || tool === 'smudge'
+  const defaultTip = ['tube', 'spray', 'stipple', 'rigger'].includes(brush.shape) ? 'round' : brush.shape
+  const smudgeTip = oil && brush.scrape ? 'knife' : smudgeTips.current[brush.medium] ?? defaultTip
+  const activeBrush: Brush = !hasTip
+    ? { ...brush, shape: 'round', power: brush.strength }
+    : tool === 'smudge' ? { ...brush, shape: smudgeTip } : brush
+  const strokePreview = (shape: Shape) => {
+    if (!pickupOnly(brush) || !hasBristles(shape))
+      return preview(shape, brush.color, brush.medium, brush.load ? brush : { ...brush, load: defaultBrush.load },
+        studio.light, studio.paper)
+    if (studio.oilLoad)
+      return preview(shape, brush.color, brush.medium, { ...brush, pickupOnly: true },
+        studio.light, studio.paper, studio.oilLoad)
+    // A neutral shape sample for an empty tip, with no palette or split tint.
+    return preview(shape, '#8d929a', 'oil', { ...brush, load: 54, split: undefined, metallic: false },
+      studio.light, studio.paper)
+  }
+  // The lamp panel hides the inspector in every layout. Moving the lamp
+  // needn't re-light a preview nobody can see.
+  const tipPreview = tool === 'paint' && open?.id !== 'light' ? strokePreview(activeBrush.shape) : undefined
+  const availableOil =
+    oil && studio.current.visible && canSetOil(studio.current.layer)
+  const setLayerOil = () => {
+    if (!availableOil || drawing.current) return
+    // Setting the whole layer would also release cells under masking fluid.
+    if (studio.current.layer.masked) {
+      message('Peel the mask or switch layers before setting oil')
+      return
+    }
+    done({ kind: 'setOil' })
+    message('Oil set on ' + studio.current.name + ' · Undo to rework it')
+  }
+  const split = (color?: string) => {
+    if (color) secondary.current = color
+    change({ split: color })
+  }
+  // Keep the pairs actually used in this painting, including after reload.
+  // Intermediate slider positions never displace a painted recipe.
+  const pairs: Brush[] = []
+  if (oil && tool === 'paint') {
+    for (let i = studio.log.length - 1; i >= 0 && pairs.length < 3; i--) {
+      const c = studio.log[i].command
+      if (c.kind !== 'stroke' || c.tool !== 'paint' || c.brush.medium !== 'oil' || !c.brush.split || pickupOnly(c.brush)) continue
+      const b = c.brush
+      if (!pairs.some(p => p.color === b.color && p.split === b.split && p.balance === b.balance))
+        pairs.push(b)
+    }
+  }
+  const header = (
+    <header>
+      <div class="header-left">
+        <img class="brand" src="./mark.png?v=4" alt="Drip" />
+        <div class="rule" />
+        <div ref={file} class="file">
+          <Btn label="Painting menu" onClick={show('file')}>
+            <span>{name}</span>
+            <Chevron />
+          </Btn>
+        </div>
+      </div>
+      <div class="header-center">
+        <Btn
+          label="Undo"
+          icon={Undo2}
+          size={20}
+          onClick={undo}
+          shortcut="⌘Z"
+          disabled={!studio.history.length}
+        />
+        <Btn
+          label="Redo"
+          icon={Redo2}
+          size={20}
+          onClick={redo}
+          shortcut="⇧⌘Z"
+          disabled={!studio.future.length}
+        />
+        <div class="rule" />
+        <Btn label="Zoom out" icon={Minus} size={17} onClick={() => zoom(0.8)} />
+        <Btn className="zoom" label="Actual pixels" onClick={() => zoom(1 / (scale * view.zoom))}>
+          {Math.round(scale * view.zoom * 100)}%
+        </Btn>
+        <Btn label="Zoom in" icon={Plus} size={17} onClick={() => zoom(1.25)} />
+        <Btn label="Fit canvas" icon={Maximize} size={17} onClick={() => setView(fit)} shortcut="0" />
+      </div>
+      <div class="header-right">
+        <Btn icon={Image} label="Reference" onClick={show('reference')} active={!!reference}>
+          <span>Reference</span>
+        </Btn>
+        <Btn icon={Clapperboard} label="Timelapse" className="timelapse" onClick={show('replay')}>
+          <span>Timelapse</span>
+          <i class="record-dot" />
+        </Btn>
+        <Btn icon={ArrowDownToLine} label="Export" className="export" onClick={show('export')}>
+          <span>Export</span>
+        </Btn>
+      </div>
+    </header>
+  )
+  const inspector = (
+    <aside
+      class={'inspector' + (compact ? ' expanded' : '') + (oil ? ' oil-inspector' : '')}
+      aria-label="Paint controls"
+    >
+      <div class="card brush-settings">
+        <Choice
+          label="Paint medium"
+          options={[
+            ['watercolor', 'Watercolor'],
+            ['oil', 'Oil'],
+          ]}
+          value={brush.medium}
+          set={(medium) => selected(tool === 'smudge' ? 'smudge' : 'paint', medium)}
+        />
+        {studio.current.layer.masked && (
+          <button class="secondary peel" onClick={() => act({kind: 'peel'})}>Peel mask</button>
+        )}
+        {tool === 'sample' ? (
+          <>
+            <Choice
+              label="Pick from canvas"
+              options={[['paint', 'Paint'], ['appearance', 'Appearance']]}
+              value={pickMode}
+              set={setPickMode}
+            />
+            <p class="smudge-hint">
+              {pickMode === 'paint' ? 'Reload the pigment and finish under the tip.' : 'Match the visible color, including light and shadow.'}
+            </p>
+          </>
+        ) : tool === 'pan' ? (
+          <p class="smudge-hint">Drag or slide two fingers to pan. Pinch to zoom or press 0 to fit.</p>
+        ) : (
+          <>
+            <div class="brush-select">
+              {hasTip ? (
+                <Btn label={'Brush · ' + brushes[activeBrush.shape]} onClick={show('brush')}>
+                  {tool === 'paint' && (
+                    <img
+                      alt=""
+                      class={brushes[activeBrush.shape].length > 7 ? 'compact-preview' : ''}
+                      src={tipPreview}
+                    />
+                  )}
+                  <span>{brushes[activeBrush.shape]}</span>
+                  <Chevron />
+                </Btn>
+              ) : (
+                <span class="utility-tip">{settingOil ? 'Set oil' : tools.find(([id]) => id === tool)?.[1]} · Round</span>
+              )}
+              <Btn
+                label="Brush settings"
+                icon={SlidersHorizontal}
+                onClick={show('tuning')}
+                active={(tool === 'paint' && brush.dirty && !pickup) || brush.smooth > 0}
+              />
+            </div>
+            {oil && tool === 'paint' && <OilRack brush={brush} change={change} />}
+            <Range
+              label="Size"
+              defaultValue={tool === 'paint' && brush.shape === 'rigger' ? 7 : toolSizes[tool]}
+              value={brush.size}
+              unit="px"
+              min={1}
+              max={350}
+              set={showSize}
+            />
+            {tool === 'mask' ? (
+              <p class="smudge-hint">Cover highlights, then wash over them. Let the wash dry before peeling for crisp edges.</p>
+            ) : settingOil ? (
+              <p class="smudge-hint">
+                Brush over wet oil to set just that area. Use Set oil to fix the entire layer.
+              </p>
+            ) : tool === 'wet' ? (
+              <>
+                <Range
+                  label="Water"
+                  defaultValue={defaultBrush.water}
+                  value={brush.water}
+                  set={(water) => change({ water })}
+                />
+                <p class="smudge-hint">Color spreads into wet paper. Tap a wash as it loses its shine for a backrun.</p>
+              </>
+            ) : tool === 'blow' || tool === 'dry' || tool === 'erase' ? (
+              <>
+                <Range
+                  label={tool === 'blow' ? 'Airflow' : 'Strength'}
+                  defaultValue={toolStrength(tool)}
+                  min={1}
+                  value={brush.strength}
+                  set={(strength) => change({ strength })}
+                />
+                <p class="smudge-hint">
+                  {tool === 'blow' ? 'Push standing water. Tap to blow it outward or drag to steer it.' :
+                    tool === 'dry' ? 'Dry the wash where you brush. Cut a running drip off from its source.' :
+                      'Take paint back to clean paper. Lower Strength to thin it with each pass.'}
+                </p>
+              </>
+            ) : tool === 'lift' ? (
+              <>
+                <Range
+                  label="Strength"
+                  defaultValue={toolStrength(tool)}
+                  min={1}
+                  value={brush.strength}
+                  set={(strength) => change({ strength })}
+                />
+                <p class="smudge-hint">Blot the wash. Rewet stained paper for a lighter lift. Oil stays in place.</p>
+              </>
+            ) : tool === 'smudge' ? (
+              <>
+                <Range
+                  label="Strength"
+                  defaultValue={toolStrength(tool)}
+                  min={1}
+                  value={brush.strength}
+                  set={(strength) => change({ strength })}
+                />
+                {!(oil && brush.scrape) && (
+                  <Choice
+                    label="Smudge target"
+                    options={[['both', 'Both'], ['wash', 'Wash'], ['oil', 'Oil only']]}
+                    value={brush.target ?? 'both'}
+                    set={(target) => change({ target })}
+                  />
+                )}
+                {oil && brush.target !== 'wash' ? (
+                  <SmudgeModes brush={brush} change={change} />
+                ) : (
+                  <p class="smudge-hint">
+                    {brush.target === 'oil' ? 'Pull wet oil. Set oil stays in place.' :
+                      brush.target === 'wash' ? 'Pull the wash across oil. Rewet a stain to move more pigment.' :
+                        'Blend the wash and wet oil. Set oil stays in place.'}
+                  </p>
+                )}
+              </>
+            ) : (
+              <>
+                {oil ? (
+                  <Range
+                    label="Thickness"
+                    defaultValue={defaultBrush.thickness}
+                    value={brush.thickness}
+                    set={(thickness) => change({ thickness })}
+                  />
+                ) : (
+                  <Range
+                    label="Water"
+                    defaultValue={defaultBrush.water}
+                    value={brush.water}
+                    set={(water) => change({ water })}
+                  />
+                )}
+                <Range
+                  label={oil ? 'Load' : 'Pigment'}
+                  defaultValue={defaultBrush.load}
+                  value={brush.load}
+                  min={oil && hasBristles(brush.shape) ? 0 : 1}
+                  valueText={pickup ? 'Pickup only' : undefined}
+                  set={(load) => change({ load })}
+                />
+                {oil && brush.shape === 'knife' && (
+                  <>
+                    <Range
+                      label="Roll"
+                      defaultValue={defaultBrush.roll!}
+                      value={brush.roll}
+                      min={-100}
+                      set={(roll) => change({ roll })}
+                    />
+                    <Range
+                      label="Tip lift"
+                      defaultValue={defaultBrush.lift!}
+                      value={brush.lift}
+                      set={(lift) => change({ lift })}
+                    />
+                  </>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
+      <div class="card palette">
+        {pickup ? (
+          <PickupStatus brush={brush} load={studio.oilLoad} />
+        ) : (
+          <>
+            <div class={oil ? 'oil-colors' : ''}>
+              <Btn label="Choose color" className="color-name" onClick={show('color')}>
+                <img alt="" src={dab(brush.color)} />
+                <span>{colorName(brush.color)}</span>
+                {!oil && <i class="color-wheel" />}
+              </Btn>
+              {oil && (
+                <Btn label="Split load" className="split-load" active={!!brush.split} onClick={(e) => {
+                  if (tool !== 'paint') selected('paint')
+                  show('split')(e)
+                }}>
+                  {brush.split ? <img src={dab(brush.split)} alt="" /> : <i class="color-wheel" />}
+                  Split
+                </Btn>
+              )}
+            </div>
+            {oil && tool === 'paint' && (!!pairs.length || brush.split) && (
+              <div class="pairs" role="group" aria-label="Recent split loads">
+                {pairs.map((b) => (
+                  <Btn
+                    label={colorName(b.color) + ' + ' + colorName(b.split!) + ' · ' + (b.balance ?? 32) + '%'}
+                    active={b.color === brush.color && b.split === brush.split && b.balance === brush.balance}
+                    onClick={() => {
+                      secondary.current = b.split!
+                      change({ color: b.color, split: b.split, balance: b.balance })
+                    }}
+                  >
+                    <i style={{ background: 'linear-gradient(105deg,' + b.color + ' ' + (100 - (b.balance ?? 32)) + '%, ' + b.split + ' 0)' }} />
+                  </Btn>
+                ))}
+                {brush.split && <>
+                  <Btn label="Swap split colors" icon={ArrowLeftRight} size={16} onClick={() => {
+                    secondary.current = brush.color
+                    change({ color: brush.split, split: brush.color, balance: 100 - (brush.balance ?? 32) })
+                  }} />
+                  <Btn label="Clear split" icon={X} size={16} onClick={() => split()} />
+                </>}
+              </div>
+            )}
+            <div class="swatches">
+              {paints.map(([label, c]) => (
+                <button
+                  aria-label={label}
+                  title={label}
+                  aria-pressed={c === brush.color}
+                  onClick={() => choose(c)}
+                  style={{ '--pigment': c }}
+                >
+                  <img src={dab(c)} alt="" />
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        <div class={oil ? 'oil-finish' : ''}>
+          {pickup ? (
+            <Btn label="Reload palette paint" size={16} icon={Paintbrush}
+              onClick={() => change({ load: defaultBrush.load })}>Reload</Btn>
+          ) : <Switch
+            icon={Sparkles}
+            label="Metallic"
+            value={brush.metallic}
+            set={(metallic) => {
+              if (tool === 'paint') change({ metallic })
+              else selected('paint', brush.medium, { metallic })
+            }}
+          />}
+          {oil && (
+            <Btn label="Set oil" icon={Sun} size={16} disabled={!availableOil} onClick={setLayerOil}>
+              Set oil
+            </Btn>
+          )}
+        </div>
+        {brush.metallic && !pickup && <p class="hint">Move the lamp under Light to see the metal shine.</p>}
+      </div>
+      <Btn label="Layers" className="card layers-trigger" icon={Layers3} size={20} onClick={show('layers')}>
+        Layers <span>{studio.sheets.length}</span>
+        <Icon i={ChevronRight} size={16} />
+      </Btn>
+    </aside>
+  )
+  const dock = (
+    <div class="dock card">
+      <Btn label="Paper surface" onClick={show('paper')}>
+        <img alt="" src={paperIcon(studio.paper)} />
+        <span>{papers[studio.paper].name}</span>
+        <Chevron />
+      </Btn>
+      <div class="rule" />
+      <Btn label="Canvas tilt" onClick={show('tilt')}>
+        <i class="level">
+          <b style={{ left: 50 + handle.x * 40 + '%', top: 50 + handle.y * 40 + '%' }} />
+        </i>
+        <span>
+          Tilt <em>{tiltDegrees(tilt)}°</em>
+        </span>
+        <Chevron />
+      </Btn>
+      <div class="rule" />
+      <Btn
+        label="Drying time"
+        className={wet ? 'running' : ''}
+        icon={studio.wetMap ? Droplet : effectiveSpeed ? Gauge : CirclePause}
+        active={!!studio.wetMap}
+        size={20}
+        onClick={show('time')}
+      >
+        <span>{effectiveSpeed ? (wet && rate ? '≈' + rate : effectiveSpeed) + '×' : 'Paused'}</span>
+        <Chevron />
+      </Btn>
+      <div class="rule" />
+      <Btn label="Lighting" icon={Sun} size={20} onClick={show('light')}>
+        <span>Light</span>
+        <Chevron />
+      </Btn>
+    </div>
+  )
+  function contents(id: Popup) {
+    switch (id) {
+      case 'file':
+        return (
+          <>
+            <Item icon={FilePlus2} onClick={() => menu('new')} shortcut="⌘N">
+              New painting
+            </Item>
+            <Item icon={Pencil} onClick={() => menu('rename')}>
+              Rename
+            </Item>
+            <Item icon={FolderOpen} onClick={() => projectInput.current?.click()}>
+              Open project…
+            </Item>
+            <Item icon={Images} onClick={showGallery}>
+              My paintings
+            </Item>
+            <Item icon={Save} onClick={() => saveProject()} shortcut="⌘S">
+              Save project
+            </Item>
+            <hr />
+            <Item icon={Trash2} onClick={() => done({ kind: 'clear' })}>
+              Clear active layer
+            </Item>
+            <hr />
+            <Item icon={Images} onClick={() => menu('examples')}>
+              Examples
+            </Item>
+            <Item icon={BookOpen} onClick={() => menu('help')}>
+              Studio guide
+            </Item>
+            <small class="file-meta">
+              {width} × {height} px · 300 dpi
+            </small>
+          </>
+        )
+      case 'new':
+        return (
+          <NewPainting
+            hasWork={studio.log.length > 0}
+            save={() => saveProject(true)}
+            create={(spec: Spec) => switchPainting(spec)}
+          />
+        )
+      case 'gallery':
+        return <Gallery current={currentCard(studio)?.id} open={id => switchPainting(id)} />
+      case 'replace':
+        return (
+          <div class="new-form">
+            <p>Drip couldn’t save “{name}”. If you continue, you could lose your latest changes.</p>
+            <button class="primary" onClick={() => saveProject(true)}>Save a project copy</button>
+            <button class="secondary" onClick={close}>Keep painting</button>
+            <button class="gallery-delete" onClick={() => opening && switchPainting(opening, true)}>Continue anyway</button>
+          </div>
+        )
+      case 'rename':
+        return (
+          <TextField
+            text={name}
+            apply={(v) => {
+              studio.spec.name = v
+              update()
+              close()
+            }}
+          />
+        )
+      case 'examples':
+        return (
+          <>
+            {examples.map((e) => (
+              <Item
+                onClick={() => {
+                  if (!busy && !drawing.current) confirmOpen(exampleFile(e))
+                }}
+              >
+                <span>
+                  {e.name}
+                  <small>{e.hint}</small>
+                </span>
+              </Item>
+            ))}
+            <p class="hint">The strokes stay editable. Choose Timelapse to see the order they were laid down.</p>
+          </>
+        )
+      case 'brush':
+        return (
+          <>
+            {(Object.keys(brushes) as Shape[])
+              .filter((s) => (oil ? s !== 'wash' && s !== 'rigger' : !['knife', 'stipple', 'tube', 'spray'].includes(s)))
+              .filter((s) => tool !== 'smudge' || !['tube', 'spray', 'stipple', 'rigger'].includes(s))
+              .map((shape) => (
+                <Item
+                  selected={activeBrush.shape === shape}
+                  onClick={() => {
+                    if (tool === 'smudge') {
+                      smudgeTips.current[brush.medium] = shape
+                      change({ scrape: false })
+                    } else if ((shape === 'rigger') !== (brush.shape === 'rigger')) {
+                      const entering = shape === 'rigger'
+                      diameters.current[entering ? 'regular' : 'rigger'] = brush.size
+                      change({ shape, size: diameters.current[entering ? 'rigger' : 'regular'] })
+                    } else change({ shape })
+                    close()
+                  }}
+                >
+                  <img src={strokePreview(shape)} alt="" />
+                  {brushes[shape]}
+                </Item>
+              ))}
+          </>
+        )
+      case 'pressure':
+        return <PressurePanel settings={pressure} set={setPressure} range={fingerRange} />
+      case 'tuning':
+        return (
+          <>
+            {oil && tool === 'paint' && (
+              <>
+                <img class="oil-preview" alt="Stroke preview" src={strokePreview(brush.shape)} />
+                <OilSettings brush={brush} change={change} />
+              </>
+            )}
+            {tool === 'paint' && <>
+              {!pickup && (
+                <div class="dirty-brush">
+                  <Switch
+                    label="Dirty brush"
+                    value={brush.dirty}
+                    set={(dirty) => {
+                      studio.input.rinse()
+                      update()
+                      change({ dirty })
+                    }}
+                  />
+                  <p class="hint">Carry wet color into the next stroke.</p>
+                </div>
+              )}
+              {!oil && (
+                <>
+                  <Range
+                    label="Granulation"
+                    defaultValue={defaultBrush.granulation!}
+                    value={brush.granulation}
+                    set={(granulation) => change({ granulation })}
+                  />
+                  {brush.granulation !== 0 && (
+                    <Range
+                      label="Grain density"
+                      defaultValue={defaultBrush.grainDensity!}
+                      value={brush.grainDensity}
+                      set={(grainDensity) => change({ grainDensity })}
+                    />
+                  )}
+                  <p class="hint">Granulation settles pigment into the paper as it dries.</p>
+                </>
+              )}
+              <hr />
+            </>}
+            <Range
+              label="Pulled string"
+              defaultValue={defaultBrush.smooth}
+              value={brush.smooth}
+              valueText={brush.smooth === 0 ? 'Direct' : undefined}
+              set={(smooth) => change({ smooth })}
+            />
+            <button class="item" aria-label="Brush pressure" aria-haspopup="dialog"
+              onClick={() => panel({ id: 'pressure', anchor: open!.anchor })}>
+              Brush pressure
+              <small>{({ auto: 'Auto', speed: 'Speed', fixed: 'Fixed' })[pressure.mode]} · {pressure.firmness}%</small>
+              <Icon i={ChevronRight} size={15} />
+            </button>
+            <Switch label="Draw with pen only" value={penOnly} set={requirePen} />
+            {penOnly && <p class="hint">Use fingers to pan and zoom.</p>}
+          </>
+        )
+      case 'split':
+        return (
+          <>
+            <img
+              class="oil-preview"
+              alt="Split paint preview"
+              src={strokePreview(brush.shape)}
+            />
+            <ColorChooser split color={brush.split ?? secondary.current} set={split} />
+            <Range
+              label="Second color"
+              defaultValue={defaultBrush.balance!}
+              min={5}
+              max={95}
+              value={brush.balance}
+              set={(balance) => change({ balance, split: brush.split ?? secondary.current })}
+            />
+            <p class="hint">
+              Choose a color to load the other edge. Change the first color from the main palette.
+            </p>
+          </>
+        )
+      case 'color':
+        return (
+          <>
+            <ColorChooser color={brush.color} set={choose} />
+            {brush.metallic && (
+              <>
+                <Range
+                  label="Flake density"
+                  defaultValue={defaultBrush.flakes!}
+                  min={1}
+                  value={brush.flakes}
+                  set={(flakes) => change({ flakes })}
+                />
+                {oil && (
+                  <Range
+                    label="Paint polish"
+                    defaultValue={defaultBrush.polish!}
+                    value={brush.polish}
+                    set={(polish) => change({ polish })}
+                  />
+                )}
+                <p class="hint">{oil ? 'Finish applies to new paint. Lighting affects the whole canvas.' : 'Flakes follow the wash and settle into the grain.'}</p>
+              </>
+            )}
+          </>
+        )
+      case 'layers':
+        return <Layers studio={studio} act={act} update={update} drawing={drawing} />
+      case 'paper':
+        return (
+          <>
+            {Object.entries(papers).map(([paper, s]) => (
+              <Item
+                selected={paper === studio.paper}
+                onClick={() => done({ kind: 'paper', paper: paper as Paper })}
+              >
+                <img class="paper-sample" src={paperIcon(paper as Paper)} alt="" />
+                <span>
+                  {s.name}
+                  <small>{s.absorb > 1 ? 'Fast' : s.absorb < 1 ? 'Slow' : 'Medium'} absorption</small>
+                </span>
+              </Item>
+            ))}
+          </>
+        )
+      case 'tilt':
+        return (
+          <>
+            <Dial
+              label="Tilt direction"
+              value={tilt}
+              set={(v) => {
+                studio.tilt = v
+                update()
+              }}
+            />
+            <Switch label="Drips" value={studio.water.drips} set={(drips) => water({ drips })} />
+            {studio.water.drips && (
+              <>
+                <Range
+                  label="Drip size"
+                  defaultValue={defaultWater.dripSize}
+                  value={studio.water.dripSize}
+                  set={(dripSize) => water({ dripSize })}
+                />
+                <Range
+                  label="Drip length"
+                  defaultValue={defaultWater.dripLength}
+                  value={studio.water.dripLength}
+                  set={(dripLength) => water({ dripLength })}
+                />
+              </>
+            )}
+          </>
+        )
+      case 'time':
+        return (
+          <>
+            <div class="speeds">
+              {[0, 1, 2, 4, 8].map((n) => (
+                <button
+                  aria-label={n ? n + '×' : 'Pause'}
+                  aria-pressed={n === effectiveSpeed}
+                  onClick={() => {
+                    if (n && wet) studio.dropFuture()
+                    studio.speed = n
+                    update()
+                  }}
+                >
+                  {n ? n + '×' : <Icon i={CirclePause} size={18} />}
+                </button>
+              ))}
+            </div>
+            {wet && effectiveSpeed > 0 && rate && (
+              <p class="hint">This wash is running at about {rate}×. The target is {effectiveSpeed}×.</p>
+            )}
+            {wet && !!studio.future.length && (
+              <p class="hint">Undo paused the wash. Painting or resuming clears Redo.</p>
+            )}
+            <Switch label="Show wetness" value={!!studio.wetMap} set={showWater} />
+            {studio.wetMap && (
+              <p class="hint">On the current layer, violet means damp paper. Cyan shows standing water. Amber marks set oil.</p>
+            )}
+            <Range
+              label="Diffusion"
+              defaultValue={defaultWater.diffusion}
+              value={studio.water.diffusion}
+              set={(diffusion) => water({ diffusion })}
+            />
+            <Range
+              label="Edge darkening"
+              defaultValue={defaultWater.edge}
+              value={studio.water.edge}
+              set={(edge) => water({ edge })}
+            />
+            <Range
+              label="Drying rate"
+              defaultValue={defaultWater.drying}
+              value={studio.water.drying}
+              set={(drying) => water({ drying })}
+            />
+            <button
+              class="secondary"
+              disabled={Object.entries(defaultWater).every(
+                ([key, value]) => studio.water[key as keyof Water] === value,
+              )}
+              onClick={() => water(defaultWater)}
+            >
+              Reset water &amp; drips
+            </button>
+            <button class="secondary" disabled={!wet} onClick={() => done({ kind: 'dry' })}>
+              <Icon i={Sun} size={17} />
+              Dry water on all layers
+            </button>
+          </>
+        )
+      case 'light':
+        return (
+          <>
+            <Dial
+              light
+              label="Light direction"
+              value={studio.light}
+              set={(v) => {
+                studio.setLight({ ...studio.light, ...v })
+                update()
+              }}
+            />
+            <Range
+              label="Paint depth"
+              defaultValue={defaultLight.depth!}
+              value={studio.light.depth}
+              set={(depth) => {
+                studio.setLight({ ...studio.light, depth })
+                update()
+              }}
+            />
+            <Range
+              label="Light height"
+              defaultValue={Math.round(90 - 90 * Math.hypot(defaultLight.x, defaultLight.y))}
+              min={0}
+              max={90}
+              unit="°"
+              value={Math.round(90 - 90 * Math.hypot(studio.light.x, studio.light.y))}
+              set={(altitude) => {
+                const { x, y } = studio.light
+                const angle = x || y ? Math.atan2(y, x) : -Math.PI * 0.75
+                const radius = 1 - altitude / 90
+                studio.setLight({ ...studio.light, x: Math.cos(angle) * radius, y: Math.sin(angle) * radius })
+                update()
+              }}
+            />
+            <Range
+              label="Shadows"
+              defaultValue={defaultLight.shadow}
+              value={studio.light.shadow}
+              set={(shadow) => {
+                studio.setLight({ ...studio.light, shadow })
+                update()
+              }}
+            />
+            <Range
+              label="Reflection"
+              defaultValue={defaultLight.reflection}
+              value={studio.light.reflection}
+              set={(reflection) => {
+                studio.setLight({ ...studio.light, reflection })
+                update()
+              }}
+            />
+            <Range
+              label="Metal polish"
+              defaultValue={defaultLight.polish!}
+              value={studio.light.polish}
+              set={(polish) => {
+                studio.setLight({ ...studio.light, polish })
+                update()
+              }}
+            />
+            <Choice<Environment>
+              label="Reflected scene"
+              options={Object.entries(environments) as [Environment, string][]}
+              value={studio.light.environment ?? 'studio'}
+              set={(environment) => {
+                studio.setLight({ ...studio.light, environment })
+                update()
+              }}
+            />
+            <button
+              class="secondary"
+              onClick={() => {
+                studio.setLight({ ...defaultLight })
+                update()
+              }}
+            >
+              Reset lighting
+            </button>
+          </>
+        )
+      case 'export':
+        return (
+          <>
+            <Choice<Format>
+              label="Image format"
+              value={format}
+              set={setFormat}
+              options={[['png', 'PNG'], ['jpg', 'JPEG']]}
+            />
+            <Choice
+              label="Export resolution"
+              value={String(printScale)}
+              set={setDensity}
+              options={scales.map(n => [String(n), n + '×'])}
+            />
+            <Item icon={FileImage} onClick={exportPainting}>
+              <span>
+                Export {format === 'jpg' ? 'JPEG' : 'PNG'}
+                <small>{width * printScale} × {height * printScale} px · 300 dpi</small>
+              </span>
+            </Item>
+          </>
+        )
+      case 'reference':
+        return (
+          <>
+            {reference && (
+              <>
+                <Choice
+                  label="Reference position"
+                  value={reference.overlay ? 'trace' : 'beside'}
+                  options={[
+                    ['beside', 'Beside'],
+                    ['trace', 'Trace over'],
+                  ]}
+                  set={(v) => {
+                    setReference({ ...reference, overlay: v === 'trace' })
+                    setView(fit)
+                  }}
+                />
+                {reference.overlay && (
+                  <Range
+                    label="Opacity"
+                    defaultValue={defaultReferenceOpacity}
+                    value={reference.opacity}
+                    set={(opacity) => setReference({ ...reference, opacity })}
+                  />
+                )}
+                <Switch
+                  label="Grayscale reference"
+                  value={reference.grayscale}
+                  set={(grayscale) => setReference({ ...reference, grayscale })}
+                />
+              </>
+            )}
+            <button class="secondary" onClick={() => imageInput.current?.click()}>
+              <Icon i={Image} size={17} />
+              {reference ? 'Replace image' : 'Load reference image'}
+            </button>
+            {reference ? (
+              <button class="secondary" onClick={removeReference}>
+                Remove reference
+              </button>
+            ) : (
+              <p class="hint">
+                Keep an image beside your canvas or trace over it. References stay out of exports.
+              </p>
+            )}
+          </>
+        )
+      case 'replay':
+        return <Timelapse studio={studio} />
+      case 'help':
+        return (
+          <div class="guide">
+            <p>
+              Click or drag a slider to adjust it. Double-click or double-tap its number to type one,
+              or elsewhere on it to reset it. Oil and watercolor share the paintbrush size and first color.
+              In <b>Brush settings</b>, increase <b>Pulled string</b> to smooth strokes or set it to zero for direct control.
+            </p>
+            <p>
+              Choose <b>New painting</b> from the painting title to start fresh. On the same layer, water lifts dry pigment and beads on
+              top of oil. Use <b>Lift</b> to blot soft highlights. <b>Smudge</b> can move the wash,
+              the wet oil, or both. Set oil holds its shape.
+            </p>
+            <p>
+              Use the watercolor <b>Rigger</b> for tapered branches and fine lines. Press <b>M</b> to
+              brush masking fluid over paper or color. The bracket keys adjust either tool by 1 px. The green guide protects this layer from water
+              and pigment. <b>Peel mask</b> releases the whole layer. Peel while wet for softer edges.
+            </p>
+            <p>
+              New canvases tilt down 10°. Paint over a wet stroke to feed a drip. Use <b>Tilt</b> to
+              steer the wash, change drip size and length, or level the sheet. The speed control
+              also adjusts diffusion, edge darkening and drying. The clock shows the measured speed
+              when a large wash falls behind. Pausing stays in effect when you reopen a project.
+            </p>
+            <p>
+              Try <b>Oil → Palette knife</b>. Choose a blade and consistency above Size. Adjust Roll and Tip
+              lift below Load. Tap
+              <b> Split</b> for two colors. Press and pull toward the tip of each petal. Stipple leaves peaks,
+              Paint tube lays a cord and Splatter flicks drops. Recent color pairs appear above the palette.
+            </p>
+            <p>
+              With an oil bristle brush, lower <b>Load</b> to 0% for <b>Pickup only</b>. Dip into wet
+              colors, lift and brush elsewhere. Rinse to empty the hairs, or reload to paint from the palette.
+            </p>
+            <p>
+              In Oil, press 1–5 to switch blades or Shift + 1–5 for paint consistency. Use <b>Smudge</b>{' '}
+              and 1–4 for Bristles, Smooth, Ripple or Scrape. <b>Dry</b> sets oil where you brush.
+              <b> Set oil</b> fixes the current layer. Undo to make it workable again.
+            </p>
+            <p>
+              Tap the color name to choose metal, flake density and oil polish. <b>Pick color → Paint</b>{' '}
+              reloads a pigment and its finish. <b>Appearance</b> samples the lit color. Both brushes
+              start with <b>Dirty brush</b> on. Tap <b>Rinse</b> in the toolbar to start fresh with your chosen color.
+            </p>
+            <div class="shortcuts">
+              {tools.map(([, label, , key]) => (
+                <span>
+                  {label}
+                  <kbd>{key}</kbd>
+                </span>
+              ))}
+              <span>
+                Rinse brush <kbd>R</kbd>
+              </span>
+              <span>
+                Brush size <kbd>[ ]</kbd>
+              </span>
+              <span>
+                Fit <kbd>0</kbd>
+              </span>
+              <span>
+                Pick <kbd>Alt</kbd>
+              </span>
+              <span>
+                Wetness <kbd>V</kbd>
+              </span>
+            </div>
+            <p>Press on a Force Touch trackpad or roll your fingertip on the screen to widen a stroke.
+              With a mouse, move faster to taper. Try <b>Brush settings → Brush pressure</b> to
+              test your device, set firmness or enable second-finger and wheel control.
+              On a trackpad or touchscreen, slide two fingers to pan and pinch to zoom.
+              Hold Space to pan with a mouse.</p>
+            <p>
+              Open the title menu → <b>My paintings</b> to return to work on this device.
+              If two tabs edit the same painting, Drip keeps both copies. Use <b>Save project</b> for a backup.
+            </p>
+          </div>
+        )
+    }
+  }
+  return (
+    <div class={'app' + (reference && !reference.overlay ? ' with-ref' : '')}>
+      {header}
+      <main onPointerDownCapture={greet}>
+        <Surface
+          studio={studio}
+          view={view}
+          setView={setView}
+          setFitScale={setScale}
+          tool={space ? 'pan' : tool}
+          brush={activeBrush}
+          change={lifted}
+          warn={message}
+          drawing={drawing}
+          refImage={reference}
+          pressure={pressure}
+          fingerRange={fingerRange}
+          penOnly={penOnly}
+          busy={!!busy}
+          previewing={open?.id === 'replay'}
+          pick={pick}
+        />
+        {reference && !reference.overlay && (
+          <div class="beside card">
+            <div>
+              <span>Reference</span>
+              <Btn label="Remove reference" size={16} icon={X} onClick={removeReference} />
+            </div>
+            <img alt="Reference" src={reference.src} style={{ filter: reference.grayscale ? 'grayscale(1)' : undefined }} />
+          </div>
+        )}
+        <nav class="tools card" aria-label="Tools">
+          {tools.map(([id, label, icon, key]) => (
+            <Btn
+              label={label}
+              icon={icon}
+              size={21}
+              active={space ? id === 'pan' : tool === id}
+              className={'tool-' + id}
+              shortcut={key}
+              onClick={() => selected(id)}
+            />
+          ))}
+          <Btn label="Rinse brush" className="rinse" icon={GlassWater} size={18} shortcut="R"
+            disabled={!brush.dirty && !pickupOnly(brush)} onClick={rinse}>
+            Rinse
+          </Btn>
+        </nav>
+        {compact && <div class="inspector-dismiss" onPointerDown={() => setCompact(false)} />}
+        {inspector}
+        {dock}
+        {!painted.current && !greeted.current && !studio.log.length && !open && !compact && !notice.text && (
+          <div class="welcome" ref={welcome}>
+            <b>Drag across the paper to lay a wet stroke.</b>{' '}
+            Paint over it again to feed a drip, then open Tilt to steer it. Or try Examples in the painting menu.
+          </div>
+        )}
+        {example && tried.current !== example && !studio.history.length && !studio.future.length && !busy && !open && !compact && !notice.text && (
+          <div class="welcome" ref={tip}>
+            <b>{example.name}</b> {example.hint}
+          </div>
+        )}
+        <div hidden class="cursor size-ring" ref={ring} />
+        <Btn label="Studio guide" icon={CircleHelp} size={20} className="help" onClick={show('help')} />
+        <Btn
+          label="Paint controls"
+          className="card inspector-trigger"
+          expanded={compact}
+          icon={SlidersHorizontal}
+          onClick={() => setCompact(!compact)}
+        >
+          <img src={dab(brush.color)} alt="" />
+        </Btn>
+        {open && (
+          <Panel
+            key={open.id}
+            open={open}
+            title={titles[open.id]}
+            close={close}
+            back={open.id === 'pressure' ? () => panel({ id: 'tuning', anchor: open.anchor }) : undefined}
+            modal={modals.includes(open.id)}
+          >
+            {contents(open.id)}
+          </Panel>
+        )}
+        <div class="announce" role="status">{notice.text}</div>
+        {notice.text && (
+          <div class={'notice' + (notice.sticky ? ' sticky' : '')}>
+            {notice.text}
+            {notice.sticky && <Btn label="Dismiss" icon={X} size={16} onClick={() => message('')} />}
+          </div>
+        )}
+        {(off || unsaved) && (
+          <div role="status" class="notice autosave-off">
+            {offText[off] ?? 'Couldn’t autosave. Save a project copy before closing.'}
+            <button onClick={() => saveProject()}>Save project</button>
+          </div>
+        )}
+        {busy && (
+          <div role="status" class={rebuilding ? 'loading rebuilding' : 'loading'}>
+            {opener.current ? (
+              <section class="card recovery">
+                <p>{busy}</p>
+                <button class="secondary" onClick={cancelOpen}>
+                  Cancel
+                </button>
+              </section>
+            ) : (
+              busy
+            )}
+          </div>
+        )}
+        <input
+          hidden
+          type="file"
+          accept="image/*"
+          ref={imageInput}
+          onChange={(e) => {
+            const f = e.currentTarget.files?.[0]
+            if (f) addReference(f)
+            e.currentTarget.value = ''
+          }}
+        />
+        <input
+          hidden
+          type="file"
+          accept=".drip,.json,application/json"
+          ref={projectInput}
+          onChange={(e) => {
+            const f = e.currentTarget.files?.[0]
+            if (f) confirmOpen(f)
+            e.currentTarget.value = ''
+          }}
+        />
+      </main>
+    </div>
+  )
+}
+
+function launch() {
+  warm()
+  const root = document.getElementById('app')!
+  // An error from a handler or a promise nobody awaited. Events with no
+  // error object, such as a ResizeObserver loop, are harmless.
+  addEventListener('error', (e) => e.error && fault(e.error))
+  addEventListener('unhandledrejection', (e) => fault(e.reason))
+  let saved: Painting | undefined
+  let off: Off = ''
+  const controller = new AbortController()
+  let visible = false,
+    percent = -1
+  const show = () => {
+    if (!visible || controller.signal.aborted) return
+    render(
+      <div class="loading">
+        <section class="card recovery">
+          <img width="34" height="34" src="./mark.png?v=4" alt="" />
+          <h2 role="status">{saved ? 'Restoring your painting' : 'Preparing the studio'}</h2>
+          <progress aria-label="Restore progress" max={100} value={percent >= 0 ? percent : undefined} />
+          {saved && (
+            <p>
+              {percent < 0 ? 'Checking the saved canvas…' : `Replaying strokes and water flow · ${percent}%`}
+            </p>
+          )}
+          <button class="secondary" onClick={() => blank(false)}>
+            Open a blank canvas
+          </button>
+          {saved && <small>Find this painting under My paintings.</small>}
+        </section>
+      </div>,
+      root,
+    )
+  }
+  const timer = setTimeout(() => {
+    visible = true
+    show()
+  }, 300)
+  function enter(studio: Studio, warning = '') {
+    clearTimeout(timer)
+    render(
+      <Boundary>
+        <App initial={studio} warning={warning} autosave={off} />
+      </Boundary>,
+      root,
+    )
+  }
+  function blank(failed: boolean) {
+    if (controller.signal.aborted) return
+    controller.abort()
+    enter(new Studio({ ...starter, sample: false, name: 'Untitled' }),
+      failed ? 'Couldn’t open this painting. You can still download it from My paintings.' : '')
+  }
+  const options = {
+    accelerate,
+    signal: controller.signal,
+    progress: (fraction: number) => {
+      const value = Math.min(99, Math.floor(fraction * 100))
+      if (value !== percent) {
+        percent = value
+        show()
+      }
+    },
+  }
+  loadPainting()
+    .catch(() => {
+      off = 'storage'
+      return undefined
+    })
+    .then(found => {
+      controller.signal.throwIfAborted()
+      saved = found
+      show()
+      return openLocal(saved, options)
+    })
+    .then(initial => {
+      if (!controller.signal.aborted) enter(initial)
+    })
+    .catch(error => {
+      if (controller.signal.aborted) return
+      console.error(error)
+      blank(true)
+    })
+}
+if (window.dripCheckResume) window.dripResumeTest = checkResume()
+else launch()
