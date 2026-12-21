@@ -1,6 +1,6 @@
 import { Component, render } from 'preact'
 import type { ComponentChildren } from 'preact'
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import {
   ArrowDownToLine,
   ArrowLeftRight,
@@ -56,7 +56,7 @@ import type { Brush, Environment, Medium, Paper, Point, Shape, Tool, Water } fro
 import { exportImage, printScales, type Format } from './print.ts'
 import { accelerate } from './gpu/replay.js'
 import { attach, warm } from './gpu/index.js'
-import { Studio, restore, starter } from './studio.ts'
+import { Studio, restore } from './studio.ts'
 import type { Command, Spec } from './studio.ts'
 import { activate, checkResume, currentCard, download, flushing, halt, loadPainting, openLocal, saveLocal } from './files.ts'
 import { library, type Painting } from './library.ts'
@@ -76,7 +76,7 @@ import { pickupOnly } from './pickup.ts'
 import { dab, paperIcon, preview } from './swatches.ts'
 import { Btn, Chevron, Choice, Dial, Icon, Item, Panel, Range, Switch, TextField } from './controls.tsx'
 import type { Open, Popup, Show } from './controls.tsx'
-import { ColorChooser, colorName, Layers, NewPainting } from './dialogs.tsx'
+import { blankPaper, ColorChooser, colorName, Layers, NewPainting } from './dialogs.tsx'
 import { exampleFile, exampleFor, examples, type Example } from './examples.ts'
 import { Timelapse } from './Timelapse.tsx'
 import { fit, Surface } from './Surface.tsx'
@@ -85,7 +85,8 @@ import { FingerRange, penOnlySetting, pressureSettings, savePenOnly, savePressur
 import { PressurePanel } from './PressurePanel.tsx'
 import { tiltDegrees, tiltHandle } from './tilt.ts'
 
-const tools: [Tool, string, IconNode, string][] = [
+type ToolButton = [Tool, string, IconNode, string]
+const paintTools: ToolButton[] = [
   ['paint', 'Paint', Paintbrush, 'B'],
   ['wet', 'Wet', Droplet, 'W'],
   ['lift', 'Lift', DropletOff, 'L'],
@@ -94,9 +95,12 @@ const tools: [Tool, string, IconNode, string][] = [
   ['blow', 'Blow', Wind, 'F'],
   ['smudge', 'Smudge', Blend, 'S'],
   ['erase', 'Erase', Eraser, 'E'],
+]
+const otherTools: ToolButton[] = [
   ['sample', 'Pick color', Pipette, 'I'],
   ['pan', 'Pan', Hand, 'H'],
 ]
+const tools = [...paintTools, ...otherTools]
 const toolSizes: Record<Tool, number> = {
   paint: defaultBrush.size, wet: 158, lift: 74, mask: 12, dry: 158, blow: 200,
   smudge: 86, erase: 92, sample: 64, pan: 64,
@@ -194,8 +198,20 @@ class Boundary extends Component<{ children: ComponentChildren }, { failed?: boo
   }
 }
 
-function App({ initial, warning, autosave }: { initial: Studio; warning: string; autosave: Off }) {
-  const [studio, setStudio] = useState(initial)
+// Install each listener once. Its handler still sees the latest zoom,
+// active tool and open dialog, including on the first event after a commit.
+function useWindowEvent<E extends Event>(type: string, handler: (e: E) => void, capture = false) {
+  const latest = useRef(handler)
+  useLayoutEffect(() => { latest.current = handler })
+  useLayoutEffect(() => {
+    const dispatch = (e: Event) => latest.current(e as E)
+    window.addEventListener(type, dispatch, capture)
+    return () => window.removeEventListener(type, dispatch, capture)
+  }, [type, capture])
+}
+
+function App({ warning, autosave }: { warning: string; autosave: Off }) {
+  const [studio, setStudio] = useState(() => shown!)
   // Before anything else can throw.
   shown = studio
   const [brush, setBrush] = useState(defaultBrush)
@@ -214,7 +230,8 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
   const opener = useRef<AbortController>()
   const [task, wait] = useState('')
   const [rebuilding, setRebuilding] = useState('')
-  const busy = task || rebuilding
+  const recovery = studio.live?.recovering
+  const busy = task || rebuilding || (recovery === undefined ? '' : 'Restoring paint · ' + recovery + '%')
   const [density, setDensity] = useState('1')
   const [format, setFormat] = useState<Format>('png')
   const [reference, setReference] = useState<Reference>()
@@ -229,6 +246,7 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
   const [rate, setRate] = useState<number>()
   const [wet, isWet] = useState(studio.wet)
   const drawing = useRef(false),
+    untouchedExample = useRef(false),
     changed = useRef(false),
     flowed = useRef(false)
   const imageInput = useRef<HTMLInputElement>(null),
@@ -259,6 +277,7 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
     setOpening(undefined)
   }
   const update = () => {
+    untouchedExample.current = false
     bump((n) => n + 1)
     changed.current = true
   }
@@ -274,21 +293,33 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
   const [example, setExample] = useState<Example>()
   const tip = useRef<HTMLDivElement>(null),
     tried = useRef<Example>()
+  const wakeCanvas = useRef<() => void>()
   const greet = (e: PointerEvent) => {
     if (!(e.target as Element).closest('.surface')) return
+    // The first dab goes straight to the engine, without a UI render.
+    wakeCanvas.current?.()
     greeted.current = true
     tried.current = example
     // A stroke may be starting, so hide the cards without a render.
     if (welcome.current) welcome.current.hidden = true
     if (tip.current) tip.current.hidden = true
   }
-  const lifted = () => {
+  const lifted = (committed: boolean) => {
+    if (!committed) {
+      bump(n => n + 1)
+      return
+    }
     update()
-    if (painted.current || studio.log.at(-1)?.command.kind !== 'stroke') return
+    if (painted.current) return
     painted.current = true
     try {
       localStorage.setItem(paintedKey, '1')
     } catch {}
+    // Ask from the first real gesture. A refusal or a private browser
+    // must not prevent drawing or ordinary IndexedDB saves.
+    if (!window.webkit?.messageHandlers?.save) {
+      try { void navigator.storage?.persist?.().catch(() => {}) } catch {}
+    }
   }
   const change = (part: Partial<Brush>) => {
     if (pickupOnly(brush) && (part.load || (part.shape && !hasBristles(part.shape)))) {
@@ -385,17 +416,31 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
     selected('paint', material.medium, { ...material, split: undefined })
   }
   const moveHistory = async (direction: 'undo' | 'redo') => {
-    if (drawing.current) return
+    if (drawing.current || busy || opener.current) return
     const stack = direction === 'undo' ? studio.history : studio.future
-    const replay = stack.at(-1)?.replay
-    if (replay) setRebuilding(direction === 'undo' ? 'Undoing edit…' : 'Redoing edit…')
+    if (!stack.length && !studio.live?.blocked) return
+    const replay = stack.at(-1)?.replay ? new AbortController() : undefined
+    const title = direction === 'undo' ? 'Undoing edit' : 'Redoing edit'
+    if (replay) {
+      opener.current = replay
+      advance.current = false
+      setRebuilding(title + '…')
+    }
+    const options = replay && {
+      signal: replay.signal,
+      progress: (f: number) => setRebuilding(title + ' · ' + Math.min(99, Math.floor(f * 100)) + '%'),
+    }
     try {
-      await studio.input[direction]()
-      update()
+      if (studio.live) await studio.live[direction](options)
+      else await studio[direction](undefined, options)
+      if (!replay?.signal.aborted) update()
     } catch {
-      message('Could not restore that edit. Your painting is unchanged.', true)
+      if (!replay?.signal.aborted) message('Could not restore that edit. Your painting is unchanged.', true)
     } finally {
-      if (replay) setRebuilding('')
+      if (replay) {
+        if (opener.current === replay) opener.current = undefined
+        setRebuilding('')
+      }
     }
   }
   const undo = () => moveHistory('undo')
@@ -403,7 +448,7 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
   useEffect(() => attach(studio, () => bump(n => n+1)), [studio])
   const advance = useRef(true)
   advance.current = !busy && open?.id !== 'replay'
-  useEffect(() => {
+  useLayoutEffect(() => {
     let raf = 0,
       debt = 0,
       last = performance.now(),
@@ -470,19 +515,32 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
         pending = 0
       }
       last = now
+      raf = drawing.current || studio.dirty || running() ? requestAnimationFrame(tick) : 0
+    }
+    function wake() {
+      if (raf || document.hidden) return
+      last = start = performance.now()
+      steps = 0
       raf = requestAnimationFrame(tick)
     }
-    raf = requestAnimationFrame(tick)
+    wakeCanvas.current = wake
+    document.addEventListener('visibilitychange', wake)
     return () => {
+      wakeCanvas.current = undefined
+      document.removeEventListener('visibilitychange', wake)
       cancelAnimationFrame(raf)
       queue.port1.close()
       queue.port2.close()
     }
   }, [studio, speed])
+  // Commits include GPU completions, Undo, and changes to the clock.
+  // A dry, unchanged painting needs no continuous display callbacks.
+  useLayoutEffect(() => wakeCanvas.current?.())
 
   const pendingSave = useRef(0)
   const failedSave = useRef(false)
   const persist = async (tiles: boolean, leaving = false) => {
+    if (untouchedExample.current) return true
     if (off || faulted) return false
     const before = currentCard(studio)
     pendingSave.current++
@@ -505,7 +563,7 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
   useEffect(() => {
     let lastSnapshot = performance.now(), lastSave = lastSnapshot, unsnapped = false, cancelled = false
     async function save(event?: Event) {
-      if (off || faulted || shown !== studio) return
+      if (off || faulted || shown !== studio || untouchedExample.current) return
       if (flowed.current && (event || performance.now() - lastSave >= 3800)) changed.current = true
       if (!changed.current && !(unsnapped && event) && !(event && studio.live?.blocked)) return
       lastSave = performance.now()
@@ -525,6 +583,8 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
       if (!drawing.current && !pendingSave.current) save()
     }, 1300)
     window.dripFlush = async () => {
+      if (untouchedExample.current) return true
+      await studio.live?.ready()
       if (!studio.log.length && !currentCard(studio) && !changed.current) return true
       if (!await persist(false, true)) return false
       await studio.live?.sync()
@@ -533,6 +593,7 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
       return true
     }
     const warn = (e: BeforeUnloadEvent) => {
+      if (untouchedExample.current) return
       if ((off && studio.log.length) || failedSave.current || pendingSave.current || changed.current) {
         e.preventDefault()
         e.returnValue = true
@@ -558,7 +619,7 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
     }
     sync()
     return () => { sync = undefined }
-  }, [])
+  }, [studio])
   useEffect(() => {
     document.title = studio.spec.name + ' — Drip'
   }, [studio.spec.name])
@@ -572,71 +633,66 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
   const tabbed = useRef(false)
   // A shortcut immediately after closing a dialog or finishing an
   // export must see the same busy state as the visible controls.
-  useLayoutEffect(() => {
-    const press = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (opener.current) cancelOpen()
-        close()
-        setCompact(false)
-        return
-      }
-      if (e.key === 'Tab') tabbed.current = true
-      if (typing(e.target as Element) || busy || drawing.current) return
-      const key = e.key.toLowerCase(),
-        mod = e.metaKey || e.ctrlKey
-      if (mod && key === 'n') menu('new')
-      else if (mod && key === 's') saveProject()
-      else if (open && modals.includes(open.id)) return
-      else if (mod && key === 'z') e.shiftKey ? redo() : undo()
-      else if (mod && key === 'y') redo()
-      else if (open) return
-      else if (key === ' ' && !(tabbed.current && document.activeElement instanceof HTMLButtonElement)) {
-        // Hold the repeats too, or a button clicked earlier presses itself.
-        if (!e.repeat) setSpace(true)
-      } else if (key === '[' || key === ']') {
-        const step = tool === 'mask' || (tool === 'paint' && brush.shape === 'rigger') ? 1 : 4
-        size(brush.size + (key === '[' ? -step : step))
-      }
-      else if (
-        !mod &&
-        brush.medium === 'oil' &&
-        /^Digit[1-5]$/.test(e.code) &&
-        (tool === 'paint' || tool === 'smudge')
-      ) {
-        const i = Number(e.code.at(-1)) - 1
-        if (tool === 'smudge' && brush.target !== 'wash' && smearOrder[i]) change(smearMode(smearOrder[i]))
-        else if (tool === 'paint' && e.shiftKey) change(selectPreset(i))
-        else if (tool === 'paint') change({ shape: 'knife', blade: bladeOrder[i] })
-      } else if (key === '0') setView(fit)
-      else if (key === '=' || key === '+') zoom(1.25)
-      else if (key === '-') zoom(0.8)
-      else if (key === '?') menu('help')
-      else if (key === 'r' && !mod && !e.repeat && (brush.dirty || pickupOnly(brush))) rinse()
-      else if (key === 'v' && !mod && !e.repeat) showWater(!studio.wetMap)
-      else if (!mod && tools.some((t) => t[3].toLowerCase() === key))
-        selected(tools.find((t) => t[3].toLowerCase() === key)![0])
-      else return
-      e.preventDefault()
+  const press = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      if (opener.current) cancelOpen()
+      close()
+      setCompact(false)
+      return
     }
-    const release = (e: KeyboardEvent) => {
-      if (e.key !== ' ' || !space) return
-      e.preventDefault()
-      setSpace(false)
+    if (e.key === 'Tab') tabbed.current = true
+    if (typing(e.target as Element) || busy || drawing.current) return
+    const key = e.key.toLowerCase(),
+      mod = e.metaKey || e.ctrlKey
+    if (mod && key === 'n') menu('new')
+    else if (mod && key === 's') saveProject()
+    else if (open && modals.includes(open.id)) return
+    else if (mod && key === 'z') e.shiftKey ? redo() : undo()
+    else if (mod && key === 'y') redo()
+    else if (open) return
+    else if (key === ' ' && !(tabbed.current && document.activeElement instanceof HTMLButtonElement)) {
+      // Hold the repeats too, or a button clicked earlier presses itself.
+      if (!e.repeat) setSpace(true)
+    } else if (key === '[' || key === ']') {
+      const step = tool === 'mask' || (tool === 'paint' && brush.shape === 'rigger') ? 1 : 4
+      size(brush.size + (key === '[' ? -step : step))
     }
-    const point = () => {
-      tabbed.current = false
-    }
-    const blur = () => setSpace(false)
-    window.addEventListener('keydown', press)
-    window.addEventListener('keyup', release)
-    window.addEventListener('pointerdown', point, true)
-    window.addEventListener('blur', blur)
-    return () => {
-      window.removeEventListener('keydown', press)
-      window.removeEventListener('keyup', release)
-      window.removeEventListener('pointerdown', point, true)
-      window.removeEventListener('blur', blur)
-    }
+    else if (
+      !mod &&
+      brush.medium === 'oil' &&
+      /^Digit[1-5]$/.test(e.code) &&
+      (tool === 'paint' || tool === 'smudge')
+    ) {
+      const i = Number(e.code.at(-1)) - 1
+      if (tool === 'smudge' && brush.target !== 'wash' && smearOrder[i]) change(smearMode(smearOrder[i]))
+      else if (tool === 'paint' && e.shiftKey) change(selectPreset(i))
+      else if (tool === 'paint') change({ shape: 'knife', blade: bladeOrder[i] })
+    } else if (key === '0') setView(fit)
+    else if (key === '=' || key === '+') zoom(1.25)
+    else if (key === '-') zoom(0.8)
+    else if (key === '?') menu('help')
+    else if (key === 'r' && !mod && !e.repeat && (brush.dirty || pickupOnly(brush))) rinse()
+    else if (key === 'v' && !mod && !e.repeat) showWater(!studio.wetMap)
+    else if (!mod && tools.some((t) => t[3].toLowerCase() === key))
+      selected(tools.find((t) => t[3].toLowerCase() === key)![0])
+    else return
+    e.preventDefault()
+  }
+  const release = (e: KeyboardEvent) => {
+    if (e.key !== ' ' || !space) return
+    e.preventDefault()
+    setSpace(false)
+  }
+  const point = () => {
+    tabbed.current = false
+  }
+  const blur = () => setSpace(false)
+  useWindowEvent('keydown', press)
+  useWindowEvent('keyup', release)
+  useWindowEvent('pointerdown', point, true)
+  useWindowEvent('blur', blur)
+  useWindowEvent('resize', () => {
+    if (compact && !document.querySelector('.inspector-trigger')?.getClientRects().length) setCompact(false)
   })
   // On a small screen the paint controls open over the canvas. Focus moves
   // in when they open from the keyboard and back to the button as they close.
@@ -647,75 +703,86 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
       document.querySelector<HTMLElement>('.inspector-trigger')?.focus({ preventScroll: true })
   }, [compact])
 
-  useEffect(() => {
-    function native(e: Event) {
-      if (busy || drawing.current) return
-      const command = (e as CustomEvent<string>).detail
-      switch (command) {
-        case 'new':
-        case 'help':
-        case 'replay':
-          menu(command)
-          break
-        case 'save':
-          saveProject()
-          break
-        case 'png':
-          menu('export')
-          break
-        case 'undo':
-        case 'redo':
-          // ⌘Z that the page leaves alone, in a dialog or a text field,
-          // still reaches the Mac menu and arrives here.
-          if (!(open && modals.includes(open.id)) && !typing(document.activeElement)) moveHistory(command)
-          break
-        case 'in':
-          zoom(1.25)
-          break
-        case 'out':
-          zoom(0.8)
-          break
-        case 'fit':
-          setView(fit)
-          break
-      }
+  function native(e: Event) {
+    if (busy || drawing.current) return
+    const command = (e as CustomEvent<string>).detail
+    switch (command) {
+      case 'new':
+      case 'help':
+      case 'replay':
+        menu(command)
+        break
+      case 'save':
+        saveProject()
+        break
+      case 'png':
+        menu('export')
+        break
+      case 'undo':
+      case 'redo':
+        // ⌘Z that the page leaves alone, in a dialog or a text field,
+        // still reaches the Mac menu and arrives here.
+        if (!(open && modals.includes(open.id)) && !typing(document.activeElement)) moveHistory(command)
+        break
+      case 'in':
+        zoom(1.25)
+        break
+      case 'out':
+        zoom(0.8)
+        break
+      case 'fit':
+        setView(fit)
+        break
     }
-    function load(e: Event) {
-      if (busy || drawing.current) return
-      const { source, name } = (e as CustomEvent<{ source: string; name: string }>).detail
-      confirmOpen(new File([source], name))
-    }
-    // Left to the browser, a dropped file replaces the studio page.
-    function over(e: DragEvent) {
-      e.preventDefault()
-    }
-    function drop(e: DragEvent) {
-      e.preventDefault()
-      const f = e.dataTransfer?.files[0]
-      if (!f || busy || drawing.current) return
-      if (f.type.startsWith('image/')) addReference(f)
-      else if (/\.(drip|json)$/i.test(f.name) || f.type === 'application/json') confirmOpen(f)
-    }
-    window.addEventListener('drip-command', native)
-    window.addEventListener('drip-open', load)
-    window.addEventListener('dragover', over)
-    window.addEventListener('drop', drop)
-    return () => {
-      window.removeEventListener('drip-command', native)
-      window.removeEventListener('drip-open', load)
-      window.removeEventListener('dragover', over)
-      window.removeEventListener('drop', drop)
-    }
-  })
+  }
+  function load(e: Event) {
+    if (busy || drawing.current) return
+    const { source, name } = (e as CustomEvent<{ source: string; name: string }>).detail
+    confirmOpen(new File([source], name))
+  }
+  // Left to the browser, a dropped file replaces the studio page.
+  function over(e: DragEvent) {
+    e.preventDefault()
+  }
+  function drop(e: DragEvent) {
+    e.preventDefault()
+    const f = e.dataTransfer?.files[0]
+    if (!f || busy || drawing.current) return
+    if (f.type.startsWith('image/')) addReference(f)
+    else if (/\.(drip|json)$/i.test(f.name) || f.type === 'application/json') confirmOpen(f)
+  }
+  useWindowEvent('drip-command', native)
+  useWindowEvent('drip-open', load)
+  useWindowEvent('dragover', over)
+  useWindowEvent('drop', drop)
   function confirmOpen(file: File) {
     return switchPainting(file)
+  }
+  // A temporarily busy database at launch needn't strand this session.
+  // Reconnect without replacing anything the artist has started meanwhile.
+  const [retrying, setRetrying] = useState(false)
+  async function retryStorage() {
+    if (retrying || faulted) return
+    setRetrying(true)
+    try {
+      await library.migrate()
+      if (!faulted) {
+        setOff('')
+        message('Storage reconnected. Find saved work in My paintings.')
+      }
+    } catch {
+      message('Storage is still unavailable. Save a project copy for now.')
+    } finally {
+      setRetrying(false)
+    }
   }
   async function showGallery() {
     if (drawing.current || busy) return
     close()
     wait('Finding paintings…')
     try {
-      if (studio.log.length || currentCard(studio)) await persist(false, true)
+      await studio.live?.ready()
+      if (studio.log.length || currentCard(studio) || changed.current) await persist(false, true)
       menu('gallery')
     } finally {
       wait('')
@@ -742,7 +809,9 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
     advance.current = false
     wait('Opening painting…')
     try {
-      if (!discard && (studio.log.length || currentCard(studio))) {
+      if (!discard) await studio.live?.ready()
+      signal.throwIfAborted()
+      if (!discard && (studio.log.length || currentCard(studio) || changed.current)) {
         if (!await persist(false, true)) {
           if (!signal.aborted) {
             setOpening(to)
@@ -771,10 +840,14 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
       selected('paint')
       setCompact(false)
       setStudio(next)
-      setExample(to instanceof File ? exampleFor(to) : undefined)
+      // Built-in studies can animate and be explored freely. Make a
+      // gallery copy on the first edit. Imported documents save on open.
+      const study = to instanceof File ? exampleFor(to) : undefined
+      setExample(study)
+      untouchedExample.current = !!study
       tried.current = undefined
       flowed.current = false
-      changed.current = to instanceof File
+      changed.current = to instanceof File && !study
     } catch {
       if (!signal.aborted) message('Unable to open this painting. Your current painting is unchanged.', true)
     } finally {
@@ -786,6 +859,7 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
   }
   function cancelOpen() {
     opener.current?.abort()
+    if (rebuilding) return
     opener.current = undefined
     wait('')
   }
@@ -840,9 +914,10 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
   const hasTip = tool === 'paint' || tool === 'smudge'
   const defaultTip = ['tube', 'spray', 'stipple', 'rigger'].includes(brush.shape) ? 'round' : brush.shape
   const smudgeTip = oil && brush.scrape ? 'knife' : smudgeTips.current[brush.medium] ?? defaultTip
-  const activeBrush: Brush = !hasTip
-    ? { ...brush, shape: 'round', power: brush.strength }
-    : tool === 'smudge' ? { ...brush, shape: smudgeTip } : brush
+  const activeBrush = useMemo<Brush>(() => {
+    if (!hasTip) return { ...brush, shape: 'round', power: brush.strength }
+    return tool === 'smudge' ? { ...brush, shape: smudgeTip } : brush
+  }, [hasTip, brush, tool, smudgeTip])
   const strokePreview = (shape: Shape) => {
     if (!pickupOnly(brush) || !hasBristles(shape))
       return preview(shape, brush.color, brush.medium, brush.load ? brush : { ...brush, load: defaultBrush.load },
@@ -875,8 +950,9 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
   }
   // Keep the pairs actually used in this painting, including after reload.
   // Intermediate slider positions never displace a painted recipe.
-  const pairs: Brush[] = []
-  if (oil && tool === 'paint') {
+  const pairs = useMemo(() => {
+    const pairs: Brush[] = []
+    if (!oil || tool !== 'paint') return pairs
     for (let i = studio.log.length - 1; i >= 0 && pairs.length < 3; i--) {
       const c = studio.log[i].command
       if (c.kind !== 'stroke' || c.tool !== 'paint' || c.brush.medium !== 'oil' || !c.brush.split || pickupOnly(c.brush)) continue
@@ -884,7 +960,19 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
       if (!pairs.some(p => p.color === b.color && p.split === b.split && p.balance === b.balance))
         pairs.push(b)
     }
-  }
+    return pairs
+  }, [oil, tool, studio, studio.log.length, studio.log.at(-1)])
+  const toolButton = ([id, label, icon, key]: ToolButton) => (
+    <Btn
+      label={label}
+      icon={icon}
+      size={21}
+      active={space ? id === 'pan' : tool === id}
+      className={'tool-' + id}
+      shortcut={key}
+      onClick={() => selected(id)}
+    />
+  )
   const header = (
     <header>
       <div class="header-left">
@@ -920,7 +1008,7 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
           {Math.round(scale * view.zoom * 100)}%
         </Btn>
         <Btn label="Zoom in" icon={Plus} size={17} onClick={() => zoom(1.25)} />
-        <Btn label="Fit canvas" icon={Maximize} size={17} onClick={() => setView(fit)} shortcut="0" />
+        <Btn label="Fit canvas" className="fit" icon={Maximize} size={17} onClick={() => setView(fit)} shortcut="0" />
       </div>
       <div class="header-right">
         <Btn icon={Image} label="Reference" onClick={show('reference')} active={!!reference}>
@@ -967,7 +1055,7 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
             </p>
           </>
         ) : tool === 'pan' ? (
-          <p class="smudge-hint">Drag or slide two fingers to pan. Pinch to zoom or press 0 to fit.</p>
+          <p class="smudge-hint">Drag to pan. Pinch to zoom. Use Fit canvas to see the whole painting.</p>
         ) : (
           <>
             <div class="brush-select">
@@ -1357,6 +1445,8 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
       case 'tuning':
         return (
           <>
+            <Switch label="Draw with pen only" value={penOnly} set={requirePen} />
+            {penOnly && <p class="hint">Use fingers to pan and zoom.</p>}
             {oil && tool === 'paint' && (
               <>
                 <img class="oil-preview" alt="Stroke preview" src={strokePreview(brush.shape)} />
@@ -1412,8 +1502,6 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
               <small>{({ auto: 'Auto', speed: 'Speed', fixed: 'Fixed' })[pressure.mode]} · {pressure.firmness}%</small>
               <Icon i={ChevronRight} size={15} />
             </button>
-            <Switch label="Draw with pen only" value={penOnly} set={requirePen} />
-            {penOnly && <p class="hint">Use fingers to pan and zoom.</p>}
           </>
         )
       case 'split':
@@ -1524,7 +1612,9 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
                   onClick={() => {
                     if (n && wet) studio.dropFuture()
                     studio.speed = n
-                    update()
+                    // Pausing an animated example to study it isn't an edit.
+                    if (untouchedExample.current) bump(v => v + 1)
+                    else update()
                   }}
                 >
                   {n ? n + '×' : <Icon i={CirclePause} size={18} />}
@@ -1732,79 +1822,92 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
       case 'help':
         return (
           <div class="guide">
-            <p>
-              Click or drag a slider to adjust it. Double-click or double-tap its number to type one,
-              or elsewhere on it to reset it. Oil and watercolor share the paintbrush size and first color.
-              In <b>Brush settings</b>, increase <b>Pulled string</b> to smooth strokes or set it to zero for direct control.
-            </p>
-            <p>
-              Choose <b>New painting</b> from the painting title to start fresh. On the same layer, water lifts dry pigment and beads on
-              top of oil. Use <b>Lift</b> to blot soft highlights. <b>Smudge</b> can move the wash,
-              the wet oil, or both. Set oil holds its shape.
-            </p>
-            <p>
-              Use the watercolor <b>Rigger</b> for tapered branches and fine lines. Press <b>M</b> to
-              brush masking fluid over paper or color. The bracket keys adjust either tool by 1 px. The green guide protects this layer from water
-              and pigment. <b>Peel mask</b> releases the whole layer. Peel while wet for softer edges.
-            </p>
-            <p>
-              New canvases tilt down 10°. Paint over a wet stroke to feed a drip. Use <b>Tilt</b> to
-              steer the wash, change drip size and length, or level the sheet. The speed control
-              also adjusts diffusion, edge darkening and drying. The clock shows the measured speed
-              when a large wash falls behind. Pausing stays in effect when you reopen a project.
-            </p>
-            <p>
-              Try <b>Oil → Palette knife</b>. Choose a blade and consistency above Size. Adjust Roll and Tip
-              lift below Load. Tap
-              <b> Split</b> for two colors. Press and pull toward the tip of each petal. Stipple leaves peaks,
-              Paint tube lays a cord and Splatter flicks drops. Recent color pairs appear above the palette.
-            </p>
-            <p>
-              With an oil bristle brush, lower <b>Load</b> to 0% for <b>Pickup only</b>. Dip into wet
-              colors, lift and brush elsewhere. Rinse to empty the hairs, or reload to paint from the palette.
-            </p>
-            <p>
-              In Oil, press 1–5 to switch blades or Shift + 1–5 for paint consistency. Use <b>Smudge</b>{' '}
-              and 1–4 for Bristles, Smooth, Ripple or Scrape. <b>Dry</b> sets oil where you brush.
-              <b> Set oil</b> fixes the current layer. Undo to make it workable again.
-            </p>
-            <p>
-              Tap the color name to choose metal, flake density and oil polish. <b>Pick color → Paint</b>{' '}
-              reloads a pigment and its finish. <b>Appearance</b> samples the lit color. Both brushes
-              start with <b>Dirty brush</b> on. Tap <b>Rinse</b> in the toolbar to start fresh with your chosen color.
-            </p>
-            <div class="shortcuts">
-              {tools.map(([, label, , key]) => (
-                <span>
-                  {label}
-                  <kbd>{key}</kbd>
-                </span>
-              ))}
-              <span>
-                Rinse brush <kbd>R</kbd>
-              </span>
-              <span>
-                Brush size <kbd>[ ]</kbd>
-              </span>
-              <span>
-                Fit <kbd>0</kbd>
-              </span>
-              <span>
-                Pick <kbd>Alt</kbd>
-              </span>
-              <span>
-                Wetness <kbd>V</kbd>
-              </span>
+            <div>
+              <h3>Getting started</h3>
+              <p>
+                Open the title menu to start a <b>New painting</b> or return to <b>My paintings</b> on this device.
+                If two tabs edit the same painting, Drip keeps both copies. Use <b>Save project</b> for a backup.
+              </p>
+              <p>
+                Click or drag a slider to adjust it. Double-click or double-tap the number to type a value,
+                or the rest of the slider to reset it. In <b>Brush settings</b>, increase <b>Pulled string</b> to
+                smooth strokes or set it to zero for direct control.
+              </p>
+              <p>
+                Press on a Force Touch trackpad or roll your fingertip on the screen to widen a stroke.
+                With a mouse, flick to taper. Open <b>Brush settings → Brush pressure</b> to test your device,
+                set firmness or enable second-finger and wheel control.
+              </p>
+              <p>
+                Slide two fingers to pan and pinch to zoom. With a mouse, hold Space and drag to pan.
+                To rest your hand on the screen, enable <b>Draw with pen only</b> in Brush settings.
+              </p>
+
+              <h3>Color &amp; mixing</h3>
+              <p>
+                Oil and watercolor share the brush size and first color. Both start with <b>Dirty brush</b> on.
+                Tap <b>Rinse</b> to start fresh with your chosen color.
+              </p>
+              <p>
+                Tap the color name to choose metal, flake density and oil polish. <b>Pick color → Paint</b>{' '}
+                reloads a pigment and its finish. <b>Appearance</b> samples the lit color.
+              </p>
+              <p>
+                On the same layer, water lifts dry pigment and beads on oil. Use <b>Lift</b> to blot soft highlights
+                or <b>Smudge</b> to move the wash, wet oil or both. Set oil holds its shape.
+              </p>
             </div>
-            <p>Press on a Force Touch trackpad or roll your fingertip on the screen to widen a stroke.
-              With a mouse, move faster to taper. Try <b>Brush settings → Brush pressure</b> to
-              test your device, set firmness or enable second-finger and wheel control.
-              On a trackpad or touchscreen, slide two fingers to pan and pinch to zoom.
-              Hold Space to pan with a mouse.</p>
-            <p>
-              Open the title menu → <b>My paintings</b> to return to work on this device.
-              If two tabs edit the same painting, Drip keeps both copies. Use <b>Save project</b> for a backup.
-            </p>
+            <div>
+              <h3>Watercolor</h3>
+              <p>
+                New canvases tilt down 10°. Paint over a wet stroke to feed a drip. Use <b>Tilt</b> to
+                steer the wash, adjust drip size and length, or level the sheet.
+              </p>
+              <p>
+                Speed also controls diffusion, edge darkening and drying. The clock shows the measured speed
+                when a large wash falls behind. A paused painting stays paused when reopened.
+              </p>
+              <p>
+                Use the <b>Rigger</b> for fine lines and tapered branches. Press <b>M</b> to mask paper or paint.
+                Bracket keys resize either tool by 1 px. Green areas resist water and pigment on this layer.
+                <b> Peel mask</b> clears the whole mask. Peel while wet for soft edges.
+              </p>
+
+              <h3>Oil</h3>
+              <p>
+                In <b>Oil → Palette knife</b>, choose a blade and consistency above Size. Adjust Roll and Tip lift
+                below Load. Tap <b>Split</b> for two colors, then press and pull to form a petal.
+                Recent pairs appear above the palette.
+              </p>
+              <p>
+                <b>Stipple</b> leaves peaks, <b>Paint tube</b> lays a cord and <b>Splatter</b> flicks drops.
+              </p>
+              <p>
+                With a bristle brush, lower <b>Load</b> to 0% for <b>Pickup only</b>. Dip into wet colors, lift and
+                brush elsewhere. Rinse to empty the hairs or reload to paint from the palette.
+              </p>
+              <p>
+                Press 1–5 for blades or Shift + 1–5 for consistency. With <b>Smudge</b>, press 1–4 for
+                Bristles, Smooth, Ripple or Scrape. <b>Dry</b> sets oil where you brush.
+                <b> Set oil</b> fixes this layer. Undo to work it again.
+              </p>
+            </div>
+            <div class="guide-keys">
+              <h3>Keyboard shortcuts</h3>
+              <div class="shortcuts">
+                {tools.map(([, label, , key]) => (
+                  <span>
+                    {label}
+                    <kbd>{key}</kbd>
+                  </span>
+                ))}
+                <span>Rinse brush <kbd>R</kbd></span>
+                <span>Brush size <kbd>[ ]</kbd></span>
+                <span>Fit <kbd>0</kbd></span>
+                <span>Pick <kbd>Alt</kbd></span>
+                <span>Wetness <kbd>V</kbd></span>
+              </div>
+            </div>
           </div>
         )
     }
@@ -1841,29 +1944,35 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
           </div>
         )}
         <nav class="tools card" aria-label="Tools">
-          {tools.map(([id, label, icon, key]) => (
-            <Btn
-              label={label}
-              icon={icon}
-              size={21}
-              active={space ? id === 'pan' : tool === id}
-              className={'tool-' + id}
-              shortcut={key}
-              onClick={() => selected(id)}
-            />
-          ))}
-          <Btn label="Rinse brush" className="rinse" icon={GlassWater} size={18} shortcut="R"
-            disabled={!brush.dirty && !pickupOnly(brush)} onClick={rinse}>
-            Rinse
-          </Btn>
+          <div class="card paint-tools">{paintTools.map(toolButton)}</div>
+          <div class="card other-tools">
+            {otherTools.map(toolButton)}
+            <Btn label="Rinse brush" className="rinse" icon={GlassWater} size={18} shortcut="R"
+              disabled={!brush.dirty && !pickupOnly(brush)} onClick={rinse}>
+              Rinse
+            </Btn>
+          </div>
         </nav>
-        {compact && <div class="inspector-dismiss" onPointerDown={() => setCompact(false)} />}
+        {compact && (
+          <div class="inspector-dismiss" onClick={() => setCompact(false)}>
+            <button aria-label="Close paint controls"><Icon i={X} size={20} /></button>
+          </div>
+        )}
         {inspector}
         {dock}
         {!painted.current && !greeted.current && !studio.log.length && !open && !compact && !notice.text && (
           <div class="welcome" ref={welcome}>
-            <b>Drag across the paper to lay a wet stroke.</b>{' '}
-            Paint over it again to feed a drip, then open Tilt to steer it. Or try Examples in the painting menu.
+            {studio.spec.sample && !currentCard(studio) ? (
+              <div class="start-options">
+                <b>Drag to paint here</b>
+                <button class="link" onClick={() => switchPainting(blankPaper())}>Start with blank paper</button>
+              </div>
+            ) : (
+              <>
+                <b>Drag across the paper to paint.</b>
+                Paint over a wet stroke to feed a drip. Use Tilt to steer it.
+              </>
+            )}
           </div>
         )}
         {example && tried.current !== example && !studio.history.length && !studio.future.length && !busy && !open && !compact && !notice.text && (
@@ -1880,6 +1989,7 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
           icon={SlidersHorizontal}
           onClick={() => setCompact(!compact)}
         >
+          <span>Brush</span>
           <img src={dab(brush.color)} alt="" />
         </Btn>
         {open && (
@@ -1903,7 +2013,8 @@ function App({ initial, warning, autosave }: { initial: Studio; warning: string;
         )}
         {(off || unsaved) && (
           <div role="status" class="notice autosave-off">
-            {offText[off] ?? 'Couldn’t autosave. Save a project copy before closing.'}
+            <span>{offText[off] ?? 'Couldn’t autosave. Save a project copy before closing.'}</span>
+            {off === 'storage' && <button disabled={retrying} onClick={retryStorage}>{retrying ? 'Trying…' : 'Retry'}</button>}
             <button onClick={() => saveProject()}>Save project</button>
           </div>
         )}
@@ -1988,9 +2099,12 @@ function launch() {
   }, 300)
   function enter(studio: Studio, warning = '') {
     clearTimeout(timer)
+    // Don't pin the first painting and its tile buffers in the root props
+    // for the rest of the session after switching to a different painting.
+    shown = studio
     render(
       <Boundary>
-        <App initial={studio} warning={warning} autosave={off} />
+        <App warning={warning} autosave={off} />
       </Boundary>,
       root,
     )
@@ -1998,7 +2112,7 @@ function launch() {
   function blank(failed: boolean) {
     if (controller.signal.aborted) return
     controller.abort()
-    enter(new Studio({ ...starter, sample: false, name: 'Untitled' }),
+    enter(new Studio(blankPaper()),
       failed ? 'Couldn’t open this painting. You can still download it from My paintings.' : '')
   }
   const options = {

@@ -1,5 +1,5 @@
 import { clamp, fibers, papers, pasteRelief, pools, texture } from '../materials.ts'
-import { hairCount, spread, tuftCount } from '../bristles.ts'
+import { hairCount, spread, tipBend, tuftCount } from '../bristles.ts'
 import { bodyCode } from '../oil.ts'
 import { dragGeometry } from '../drag.ts'
 import { N } from '../paint.ts'
@@ -9,7 +9,7 @@ import wake from './wake.wgsl?raw'
 
 // These layouts are shared with Dab and Paste in oil.wgsl. Each uniform
 // starts on a 256-byte boundary. The largest contact fits in 512² pixels.
-export const tileBytes = N * 48, batch = 128, stride = 512, uniformSize = 272, maxArea = 512 * 512
+export const tileBytes = N * 48, batch = 128, stride = 512, uniformSize = 288, maxArea = 512 * 512
 export const touchedFlag = 65536, changedFlag = 131072
 
 function encodeSmudge(ab, offset, s, p) {
@@ -33,14 +33,15 @@ function encodeSmudge(ab, offset, s, p) {
   return { bounds, lanes: g.laneCount, pull: [last, p, r] }
 }
 
-// Moving contacts only. Stroke still owns pressure, path spacing and bends.
-export function encode(ab, offset, s, p, band) {
+// Moving and widening contacts. Stroke still owns pressure, path spacing and bends.
+export function encode(ab, offset, s, p, band, prior = 0) {
   if (s.tool === 'smudge') return encodeSmudge(ab, offset, s, p)
   const { brush: b, layer: l, tx, ty, distance, curve, lastContact: last } = s
   const round = b.shape === 'round'
   if (s.imprint) s.orientTip()
   s.lastContact = p
   const pressure = p.pressure
+  const previous = prior ? s.radius(prior) : 0
   s.splay = Math.max(s.splay * .965, spread(pressure))
   const r = Math.max(1.05, b.size * .5 * s.splay)
   const bend = curve * r
@@ -48,7 +49,7 @@ export function encode(ab, offset, s, p, band) {
   // Wet drag follows travel between contacts. The tip follows the slower
   // bristle tangent, so the two oriented rectangles can differ in a turn.
   const dx = p.x - last.x, dy = p.y - last.y
-  const len = Math.hypot(dx, dy), ux = len ? dx / len : 1, uy = len ? dy / len : 0
+  const len = prior ? 0 : Math.hypot(dx, dy), ux = len ? dx / len : 1, uy = len ? dy / len : 0
   const x = (p.x + last.x) * .5 + ux * r * .045, y = (p.y + last.y) * .5 + uy * r * .045
   const depth = Math.max(1.6, r * (round ? .43 : .51))
   const span = (a, b) => Math.ceil(Math.abs(a) * depth + Math.abs(b) * r + 1)
@@ -98,7 +99,7 @@ export function encode(ab, offset, s, p, band) {
   const f = new Float32Array(ab, offset, stride / 4)
   u.set([gx, gy, l.cols, Math.ceil(l.height / 64), ...bounds, ...mark, ...drag])
   f.set([
-    p.x - origin[0], p.y - origin[1], r, pressure, tx, ty, clamp(bend, -1.15, 1.15), skim,
+    p.x - origin[0], p.y - origin[1], r, pressure, tx, ty, tipBend(bend, round), skim,
     x - origin[2], y - origin[3], r, depth, ux, uy, force, Math.sin(distance * .032) * .62,
     load, body, .68 + .0052 * b.stiffness, b.texture * .01,
     hairCount(b), reach, Math.max(1 / r, round ? .11 : .15), Math.min(.24, .8 / r + .086),
@@ -109,6 +110,8 @@ export function encode(ab, offset, s, p, band) {
   u.set([+round, bodyCode(b), base, lanes, count, radius, s.pasteX, s.pasteY], 48)
   f.set(origin, 56)
   u.set(phase(hairCount(b) * .99, 1), 64)
+  f[68] = prior
+  f[69] = previous ? (r / previous) ** 2 : 0
   return { bounds, lanes }
 }
 

@@ -1,5 +1,15 @@
 import { clamp, randomSource, type Brush, type Residue } from './materials.ts'
 
+// Bend is signed curvature times brush radius. When the pivot enters
+// the tuft, the inner hairs fold into rings. Let them slip instead,
+// easing toward a bend radius just over twice the tip radius.
+export function tipBend(bend: number, round: boolean) {
+  if (!round) return clamp(bend, -1.15, 1.15)
+  const excess = Math.abs(bend) - 0.36
+  if (excess <= 0) return bend
+  return Math.sign(bend) * (0.36 + excess / (1 + 8 * excess))
+}
+
 export function hairCount(brush: Brush) {
   return clamp(brush.size * (brush.shape === 'dry' ? 0.64 : 1.24), 6, 253)
 }

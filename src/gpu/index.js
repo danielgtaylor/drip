@@ -27,6 +27,7 @@ export function controller(studio, ps, refresh) {
   const brushes = oilBrushes(ps)
   const oilEdits = new Set()
   let moving
+  let recovering
   warmOil(ps)
   async function drainOil(lift = false) {
     try {
@@ -68,22 +69,19 @@ export function controller(studio, ps, refresh) {
     // A moving oil tool always starts from a synchronized CPU checkpoint.
     // That also covers a wash evolving under the tool. Rebuild just that
     // stroke and keep it open for subsequent pointer samples.
-    const needsReplay = !oilStroke && page && !mirror && !synced
+    const needsReplay = !oilStroke && page && !mirror && (!synced || !!studio.activeStroke)
     drop()
     if (oilStroke) studio.restartOil()
     if (needsReplay) {
       // GPU memory is inaccessible after a device loss. The portable log
       // includes the pressure samples and every completed simulation tick.
-      const recovered = await restore({ ...studio.project, log: studio.log })
-      Object.assign(studio, recovered)
-    }
-    if (oilStroke && !needsReplay) studio.releaseFilms()
-    else {
-      for (const cp of [...studio.history, ...studio.future]) cp.film?.dispose()
-      studio.history = []
-      studio.future = []
-      for (const s of studio.sheets) s.layer.before = undefined
-    }
+      await studio.recoverWash(fraction => {
+        const percent = Math.min(99, Math.floor(fraction * 100))
+        if (recovering === percent || closed) return
+        recovering = percent
+        refresh()
+      })
+    } else studio.releaseFilms()
     studio.live = undefined
     refresh()
     return needsReplay
@@ -356,7 +354,7 @@ export function controller(studio, ps, refresh) {
     }
     cool()
   }
-  async function move(direction) {
+  async function move(direction, options) {
     const cancel = direction === 'cancelTouch'
     // Undo or Redo before the pen lifts first completes the mark, so Undo
     // takes back all of it. A second finger still cancels the touch.
@@ -373,8 +371,16 @@ export function controller(studio, ps, refresh) {
     if (!cp) return
     if (cp.replay) {
       const redo = direction === 'redo'
-      const restored = await restore(studio.replayTarget(redo), { accelerate })
-      if (closed) return
+      // Rebuilding works in a separate Studio. Cancelling it should leave
+      // both the displayed page and the GPU controller intact.
+      let restored
+      try {
+        restored = await restore(studio.replayTarget(redo), { accelerate, ...options })
+      } catch (error) {
+        if (options?.signal?.aborted) return
+        throw error
+      }
+      if (closed || options?.signal?.aborted) return
       drop()
       studio.finishReplay(redo, restored)
       return
@@ -464,6 +470,9 @@ export function controller(studio, ps, refresh) {
     }
   }
   return {
+    get recovering() {
+      return recovering
+    },
     get overlay() {
       return current() ? page.overlay : undefined
     },
@@ -503,8 +512,8 @@ export function controller(studio, ps, refresh) {
     finish: () => run(finish),
     // A rinsed brush must stay clean even if the previous lift is still reading pigment back.
     rinse: () => run(() => studio.rinse()),
-    undo: () => run(() => move('undo')),
-    redo: () => run(() => move('redo')),
+    undo: options => run(() => move('undo', options)),
+    redo: options => run(() => move('redo', options)),
     cancelTouch: () => run(() => move('cancelTouch')),
     // Project files consist of the event log. Drain queued input without
     // synchronizing any pigment or undo buffers.

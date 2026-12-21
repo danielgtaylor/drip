@@ -1,5 +1,44 @@
 import type { Entry, Flow, Project, Studio } from './studio.ts'
 
+// Completed commands and samples are immutable. Undo can expose a previous
+// tail to the clock again, which can append a flow event or extend its count.
+const sealed = new WeakMap<Entry, { length: number; count?: number; flags: number; text: string }>()
+const recordings = new WeakMap<Entry[], { header: string; parts: string[]; json: string }>()
+
+export function serializeProject(project: Project) {
+  const { log, ...settings } = project
+  if (!log?.length) {
+    recordings.delete(log)
+    return JSON.stringify(project)
+  }
+  const header = JSON.stringify(settings)
+  const previous = recordings.get(log)
+  let same = previous?.header === header && log.length === previous.parts.length
+  const parts = log.map((entry, i) => {
+    let text: string
+    if (i === log.length - 1) {
+      // The current command can still receive samples and GPU flags.
+      sealed.delete(entry)
+      text = JSON.stringify(entry)
+    } else {
+      const length = entry.events.length, count = entry.events.at(-1)?.[0]
+      const flags = Number(!!entry.gpu) + 2 * Number(!!entry.gpuBrush)
+      const saved = sealed.get(entry)
+      if (saved && saved.length === length && saved.count === count && saved.flags === flags) text = saved.text
+      else {
+        text = JSON.stringify(entry)
+        sealed.set(entry, { length, count, flags, text })
+      }
+    }
+    if (same && previous?.parts[i] !== text) same = false
+    return text
+  })
+  if (same && previous) return previous.json
+  const json = header.slice(0, -1) + ',"log":[' + parts.join(',') + ']}'
+  recordings.set(log, { header, parts, json })
+  return json
+}
+
 // A wet painting may have continued to flow after the last tile snapshot.
 // Only reuse pixels if every brush sample and simulation step that produced
 // them still matches. A stroke in progress is never a checkpoint.

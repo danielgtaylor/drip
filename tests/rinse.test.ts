@@ -1,64 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cache, resume } from '../src/cache.ts'
+import 'fake-indexeddb/auto'
+import { cache, discardCache, resume } from '../src/cache.ts'
+import { serializeProject } from '../src/recovery.ts'
 import { defaultBrush, type Brush } from '../src/materials.ts'
 import { Studio, rebuild, restore, validate, type Project } from '../src/studio.ts'
 
-// Just enough IndexedDB for the tile cache: one store whose requests and
-// commits settle on later tasks, with values cloned when they are written.
-function memoryDatabase() {
-  const rows = new Map<string, unknown>()
-  const later = (run: () => void) => setTimeout(run)
-  const request = (value: () => unknown) => {
-    const req: { result?: unknown; onsuccess?: () => void } = {}
-    later(() => {
-      req.result = value()
-      req.onsuccess?.()
-    })
-    return req
-  }
-  const store = {
-    get: (k: string) => request(() => structuredClone(rows.get(k))),
-    getAll: (range: { lower: string; upper: string }) =>
-      request(() => [...rows.keys()].filter(k => k >= range.lower && k < range.upper).sort()
-        .map(k => structuredClone(rows.get(k)))),
-    put(v: unknown, k: string) {
-      const copy = structuredClone(v)
-      return request(() => rows.set(k, copy))
-    },
-    delete: (k: string) => request(() => rows.delete(k)),
-    clear: () => request(() => rows.clear()),
-  }
-  const db = {
-    createObjectStore() {},
-    transaction() {
-      const t: { objectStore: () => typeof store; oncomplete?: () => void } = { objectStore: () => store }
-      later(() => later(() => t.oncomplete?.()))
-      return t
-    },
-  }
-  return {
-    open() {
-      const req: { result: typeof db; onupgradeneeded?: () => void; onsuccess?: () => void } = { result: db }
-      later(() => {
-        req.onupgradeneeded?.()
-        req.onsuccess?.()
-      })
-      return req
-    },
-  }
-}
-
 async function withSheet(run: (sheet: Studio) => Promise<void>) {
-  const keys = ['document', 'ImageData', 'indexedDB', 'IDBKeyRange'] as const
+  const keys = ['document', 'ImageData'] as const
   const original = keys.map(k => Object.getOwnPropertyDescriptor(globalThis, k))
   const ctx = { createPattern() {}, fillRect() {}, putImageData() {} }
   try {
     Object.assign(globalThis, {
       document: { createElement: () => ({ getContext: () => ctx }) },
       ImageData: class {},
-      indexedDB: memoryDatabase(),
-      IDBKeyRange: { bound: (lower: string, upper: string) => ({ lower, upper }) },
     })
     await run(new Studio({ name: 'Rinse', sample: false, width: 128, height: 128, paper: 'cold' }))
   } finally {
@@ -85,8 +40,9 @@ test('a rinsed brush stays clean after saving and reopening, by replay and from 
     const stain = sheet.residue
     assert.ok(stain)
     // The tile snapshot is taken while the brush is still loaded.
-    assert.equal(await cache(sheet, JSON.stringify(sheet.project), JSON.stringify(sheet.project)), true)
+    assert.equal(await cache(sheet, serializeProject(sheet.project), 1), true)
     sheet.rinse()
+    assert.equal(await cache(sheet, serializeProject({ ...sheet.project, rinsed: undefined }), 1), undefined)
     const doc = saved(sheet)
     validate(doc)
     const copy = await restore(structuredClone(doc))
@@ -98,7 +54,7 @@ test('a rinsed brush stays clean after saving and reopening, by replay and from 
     assert.equal(again.residue, undefined)
     assert.deepEqual(saved(again), doc)
 
-    const cached = await resume(structuredClone(doc))
+    const cached = await resume(structuredClone(doc), 1)
     assert.ok(cached)
     assert.deepEqual(cached.studio.residue, stain)
     const resumed = await rebuild(cached.studio, doc, cached.tail, {})
@@ -107,16 +63,44 @@ test('a rinsed brush stays clean after saving and reopening, by replay and from 
     assert.deepEqual(saved(resumed), doc)
 
     // A snapshot taken while rinsed, then a new mark: the tail reloads the brush.
-    assert.equal(await cache(sheet, JSON.stringify(sheet.project), JSON.stringify(sheet.project)), true)
+    assert.equal(await cache(sheet, serializeProject(sheet.project), 1), true)
     mark(sheet, 90, '#2855b9')
     sheet.finish()
     const next = saved(sheet)
     assert.equal(next.rinsed, undefined)
-    const tail = await resume(structuredClone(next))
+    const tail = await resume(structuredClone(next), 1)
     assert.ok(tail && tail.tail.entries.length === 1)
     const reloaded = await rebuild(tail.studio, next, tail.tail, {})
     assert.deepEqual(reloaded.residue, sheet.residue)
     assert.deepEqual(saved(reloaded), next)
+  }))
+
+test('two small snapshots survive switching, with eviction, deletion and a space limit', () =>
+  withSheet(async sheet => {
+    mark(sheet, 40, '#d03a20')
+    sheet.finish()
+    const a = saved(sheet)
+    await cache(sheet, serializeProject(sheet.project), 1)
+    mark(sheet, 90, '#2855b9')
+    sheet.finish()
+    const b = saved(sheet)
+    await cache(sheet, serializeProject(sheet.project), 2)
+    assert.equal((await resume(a, 1))?.refresh, false)
+    assert.equal((await resume(b, 2))?.refresh, false)
+    assert.equal(await resume(a, 2), undefined)
+    await cache(sheet, serializeProject(sheet.project), 3)
+    assert.equal(await resume(a, 1), undefined)
+    assert.ok(await resume(b, 2))
+    await discardCache(2)
+    assert.equal(await resume(b, 2), undefined)
+    assert.ok(await resume(b, 3))
+    // Exercise the byte limit without allocating a large canvas.
+    Object.defineProperty(sheet.current.layer.tiles.get(0)!, 'bytes', { value: 128 * 1024 * 1024 })
+    await cache(sheet, serializeProject(sheet.project), 4)
+    assert.equal(await resume(b, 3), undefined)
+    assert.ok(await resume(b, 4))
+    await discardCache()
+    assert.equal(await resume(b, 4), undefined)
   }))
 
 test('painting after a rinse clears the saved flag, and undo and redo keep it with the brush', () =>

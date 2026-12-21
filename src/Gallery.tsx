@@ -2,6 +2,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { ArrowDownToLine, Image, Trash2 } from 'lucide'
 import { Btn, Icon } from './controls.tsx'
 import { download } from './files.ts'
+import { discardCache } from './cache.ts'
 import { library, type Card } from './library.ts'
 
 export function Gallery({ current, open }: { current?: number; open: (id: number) => void }) {
@@ -27,6 +28,7 @@ export function Gallery({ current, open }: { current?: number; open: (id: number
   async function deleteProject(card: Card) {
     try {
       await library.remove(card)
+      void discardCache(card.id).catch(() => {})
       setCards(await library.list())
     } catch {
       setError('Couldn’t delete this painting. It may have changed in another tab. Reopen My paintings to check.')
@@ -43,7 +45,7 @@ export function Gallery({ current, open }: { current?: number; open: (id: number
   )
   return (
     <>
-      <p class="hint">Saved on this device. Use Save project for a copy you can keep or share.</p>
+      <p class="hint">Saved on this device. Use Save project to keep a backup outside Drip.</p>
       {error && <p role="alert">{error}</p>}
       {!cards && !error && <p role="status">Loading paintings…</p>}
       {cards?.length === 0 && <p>Your paintings will appear here when you start drawing.</p>}

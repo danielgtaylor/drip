@@ -1,5 +1,5 @@
 import { engine, floats, oilSpace, prepare } from './kernel.ts'
-import { hairCount, tuftCount } from './bristles.ts'
+import { hairCount, tipBend, tuftCount } from './bristles.ts'
 import { clamp, index, papers, pools, type Brush, type Paper, type Point, type RGB } from './materials.ts'
 import { bodyCode, displace, setHeight, Wake } from './oil.ts'
 import { Layer, N, SIDE, Tile, W } from './paint.ts'
@@ -177,7 +177,7 @@ export function paintOil(c: OilContact) {
   engine.loadBrush(
     oilShape(shape), c.press ? 2 : +first, +!!c.tip, +!!c.original, +!!brush.smear,
     brush.pickup ? (localPickup ? 2 : 1) : 0, +(brush.pickup === undefined), bodyCode(brush), c.pasteX, c.pasteY,
-    p.x, p.y, tx, ty, r, pressure, prior, c.expansion, clamp(c.curve * r, -1.15, 1.15),
+    p.x, p.y, tx, ty, r, pressure, prior, c.expansion, tipBend(c.curve * r, shape === 'round'),
     count, irregular, softness, deflection, load, charge, (brush.texture ?? 0) / 100,
     papers[c.paper].tooth, size, brush.thickness / 100, (brush.stiffness ?? 0) / 100, c.bed,
     c.ink[0], c.ink[1], c.ink[2], c.metal,

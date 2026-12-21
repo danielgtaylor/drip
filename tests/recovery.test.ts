@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { remainingHistory } from '../src/recovery.ts'
+import { remainingHistory, serializeProject } from '../src/recovery.ts'
 import { defaultBrush, defaultLight, type Brush } from '../src/materials.ts'
 import { N, OIL, offset } from '../src/paint.ts'
 import { Studio, playback, replayWork, restore, validate, type Command, type Project } from '../src/studio.ts'
@@ -23,6 +23,30 @@ const snapshot: Project = {
   light: defaultLight,
   tilt: { x: 0, y: 0.4 },
 }
+
+test('autosave reuses completed strokes while recording flow, undo branches and pending input', () => {
+  const doc = structuredClone(snapshot)
+  const check = () => assert.deepEqual(JSON.parse(serializeProject(doc)), JSON.parse(JSON.stringify(doc)))
+  doc.spec.name = 'Lake “日” "log":[]'
+  check()
+  doc.log.push({ command: { kind: 'dry' }, layer: 1, events: [] })
+  check()
+  const first = serializeProject(doc)
+  // Undo and resume the clock, then paint again before the next save.
+  doc.log.pop()
+  doc.log[0].events[1][0]++
+  doc.log.push(structuredClone(snapshot.log[0]))
+  check()
+  doc.log[1].events.push([85, 40, 0.6, 90])
+  doc.log[1].gpu = true
+  check()
+  doc.tilt.y = 0.25
+  doc.rinsed = true
+  check()
+  assert.equal(JSON.parse(first).log[0].events[1][0], 16)
+  doc.log.length = 0
+  check()
+})
 
 test('resume plays just the additional water steps and new strokes', () => {
   const current = structuredClone(snapshot)
@@ -260,6 +284,38 @@ test('paint pickup restores pigment and local finish across relighting and repla
     assert.deepEqual(sheet.material(p), picked)
     sheet.setLight({ ...defaultLight, x: 0.54 })
     assert.deepEqual((await restore(structuredClone(sheet.project))).material(p), picked)
+  }))
+
+test('a lost wash device preserves undo, provisional touches and the pen path', () =>
+  withSheet(async sheet => {
+    const mark = (touch = false) => {
+      sheet.act(snapshot.log[0].command, touch)
+      sheet.draw({ x: 34, y: 42, pressure: 1 })
+    }
+    mark()
+    sheet.finish()
+    sheet.advance(Infinity)
+    const first = structuredClone(sheet.log)
+    mark(true)
+    await sheet.recoverWash()
+    sheet.cancelTouch()
+    assert.deepEqual(sheet.log, first)
+    mark()
+    await sheet.recoverWash()
+    sheet.draw({ x: 60, y: 50, pressure: 1 })
+    sheet.finish()
+    assert.equal(sheet.log[1].events.length, 2)
+    await sheet.undo()
+    assert.deepEqual(sheet.log, first)
+    const abort = new AbortController()
+    abort.abort()
+    await assert.rejects(async () => sheet.undo(undefined, { signal: abort.signal }), { name: 'AbortError' })
+    assert.deepEqual(sheet.log, first)
+    await sheet.undo()
+    assert.equal(sheet.current.layer.tiles.size, 0)
+    await sheet.redo()
+    await sheet.redo()
+    assert.equal(sheet.count, 2)
   }))
 
 test('material eviction keeps older undo, redo, layers and a new branch usable', () =>

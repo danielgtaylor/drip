@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { tipBend } from '../src/bristles.ts'
 import { Stroke } from '../src/brush.ts'
 import { defaultBrush, defaultLight, type Brush } from '../src/materials.ts'
 import { fixedHeight, setOil } from '../src/oil.ts'
@@ -17,6 +18,39 @@ function draw(layer: Layer, pressure: number, options: Partial<Brush> = {}, vert
 function height(layer: Layer, x: number, y: number) {
   return layer.at(x, y)?.data[offset(x, y) + OIL] ?? 0
 }
+
+test('round strands bend through gentle curves without folding inside a tight pivot', () => {
+  for (const direction of [-1, 1]) {
+    assert.equal(tipBend(direction * 0.36, true), direction * 0.36)
+    let last = 0
+    for (const bend of [0.4, 0.42, 0.6, 1, 1.15, 3, 10]) {
+      const curvature = tipBend(direction * bend, true) * direction
+      assert.ok(curvature >= last)
+      // The centre of curvature must stay outside the whole 1.14r tip.
+      assert.ok(1 / curvature > 1.14)
+      last = curvature
+    }
+  }
+})
+
+test('increasing pressure after travel widens the bristles without stamping ahead of the tip', () => {
+  for (const shape of ['round', 'flat'] as const) {
+    const layer = new Layer(256, 144)
+    const brush: Brush = { ...defaultBrush, medium: 'oil', size: 120, shape }
+    const stroke = new Stroke(layer, brush, 'paint', 'cold', 231)
+    const end = { x: 128, y: 72 }
+    stroke.to({ x: 24, y: 72, pressure: 0.25 })
+    stroke.to({ ...end, pressure: 0.25 })
+    assert.equal(height(layer, 128, 120), 0)
+    stroke.to({ ...end, pressure: 1 })
+    const edge = height(layer, 128, 120)
+    assert.ok(edge > 0)
+    assert.equal(height(layer, 172, 72), 0)
+    stroke.to({ ...end, pressure: 0.35 })
+    stroke.finish()
+    assert.equal(height(layer, 128, 120), edge)
+  }
+})
 
 test('a fast oil sweep and smaller pointer moves leave identical paint across tile boundaries', () => {
   const sweep = (step: number) => {

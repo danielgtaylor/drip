@@ -455,6 +455,28 @@ export class Studio {
   // hold their editable CPU tiles and can be undone immediately.
   releaseFilms() {
     for (const cp of [...this.history, ...this.future]) if (cp.film) this.release(cp)
+    this.watch(this.history.at(-1))
+  }
+  // A wash can have newer pigments on the device than in its CPU tiles.
+  // Rebuild the completed work, keeping the undo/redo entries. A finger
+  // still on the glass needs a real checkpoint in case it becomes a pinch.
+  async recoverWash(progress?: RestoreOptions['progress']) {
+    const active = this.stroke && this.log.at(-1)
+    const log = active ? this.log.slice(0, -1) : this.log
+    const recovered = await restore({ ...this.project, log }, { progress })
+    for (const cp of [...this.history, ...this.future]) if (!cp.replay) this.release(cp)
+    this.sheets = recovered.sheets
+    this.mapped = undefined
+    this.pending = this.preview = undefined
+    if (active) {
+      this.history.pop()
+      const cp = this.checkpoint(active)
+      this.history.push(cp)
+      if (this.provisional) this.provisional = cp
+      this.watch(cp)
+      this.apply(active)
+      for (const event of active.events) this.consume(event)
+    }
   }
   // Retain the edit even when its material snapshot no longer fits.
   private release(cp: Checkpoint) {
@@ -512,8 +534,9 @@ export class Studio {
     if (this.paper !== restored.paper) this.setPaper(restored.paper)
     this.watch()
   }
-  private async replayEdit(redo: boolean) {
-    const restored = await restore(this.replayTarget(redo))
+  private async replayEdit(redo: boolean, options?: RestoreOptions) {
+    const restored = await restore(this.replayTarget(redo), options)
+    options?.signal?.throwIfAborted()
     this.finishReplay(redo, restored)
   }
 
@@ -548,10 +571,10 @@ export class Studio {
     if (this.paper !== cp.paper) this.setPaper(cp.paper)
     return back
   }
-  undo(film?: Film) {
+  undo(film?: Film, options?: RestoreOptions) {
     // Undo before the pen lifts takes back the whole mark drawn so far.
     if (this.stroke) this.finish()
-    if (this.history.at(-1)?.replay) return this.replayEdit(false)
+    if (this.history.at(-1)?.replay) return this.replayEdit(false, options)
     const cp = this.history.pop()
     if (!cp) return
     this.future.push(this.swap(cp, film))
@@ -559,10 +582,10 @@ export class Studio {
     this.watch(this.history.at(-1))
     this.trim()
   }
-  redo(film?: Film) {
+  redo(film?: Film, options?: RestoreOptions) {
     // Lifting the pen ends the redo branch, like any other new edit.
     if (this.stroke) this.finish()
-    if (this.future.at(-1)?.replay) return this.replayEdit(true)
+    if (this.future.at(-1)?.replay) return this.replayEdit(true, options)
     const cp = this.future.pop()
     if (!cp) return
     const inverse = this.swap(cp, film)

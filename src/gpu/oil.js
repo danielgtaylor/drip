@@ -52,10 +52,10 @@ function supports(s, point, mixed) {
   const p = s.last
   if (!p) return true
   const x = Math.round(point.x * 100) / 100, y = Math.round(point.y * 100) / 100
-  // A stationary pressure increase runs the CPU press kernel. Drain the
-  // moving footprint first if this happens in the middle of a stroke.
-  if (x === p.x && y === p.y)
-    return !s.distance || Math.round(point.pressure * 1000) / 1000 <= s.peak + .015
+  // A squeeze after motion can reach new tiles along the brush edges.
+  // Apply the same material checks as we do for a moving contact.
+  if (x === p.x && y === p.y && (!s.distance || s.tool === 'smudge' ||
+      Math.round(point.pressure * 1000) / 1000 <= s.peak + .015)) return true
   const l = s.layer, r = Math.ceil(s.brush.size * (s.tool === 'smudge' ? .8 : .65)) + 4
   const a = s.lastContact ?? p
   const left = Math.max(0, Math.min(a.x, p.x, x) - r) >> 6
@@ -105,6 +105,7 @@ const tableOffset = (2564 + 512 * 4) * 4
 const tipBytes = 512 * 16
 const capacity = 84 // fits even a 9 x 9 footprint at maximum diameter
 const stagingTiles = 12
+const minBrush = 96, minSmudge = 120
 
 // Allocate on the first moving contact and reuse across strokes. All
 // mutable buffers belong to one controller, never to a global device.
@@ -149,9 +150,9 @@ export function oilBrushes(ps) {
   }
   function canMix(cmd) {
     const b = cmd.brush, state = compiled.get(d)
-    if (cmd.tool === 'smudge') return state?.program && state.wake && canSmudge(b) && b.size >= 120 && b.size <= 350
+    if (cmd.tool === 'smudge') return state?.program && state.wake && canSmudge(b) && b.size >= minSmudge && b.size <= 350
     return state?.program && state.wake && cmd.tool === 'paint' && b.contactVersion === 3 &&
-      b.size >= 120 && b.size <= 350 && b.load && !b.limited && b.smear &&
+      b.size >= minBrush && b.size <= 350 && b.load && !b.limited && b.smear &&
       (b.shape === 'round' || b.shape === 'flat') && b.bristles !== undefined &&
       b.texture !== undefined && b.pickup !== undefined && b.stiffness !== undefined && (b.drag ?? b.pickup) > 0
   }
@@ -162,7 +163,7 @@ export function oilBrushes(ps) {
   function begin(page, s, edits, onMix) {
     const b = s.brush, program = compiled.get(d)?.program
     const mixed = !!onMix
-    if (!program || b.size < 120 || b.size > 350) return
+    if (!program || b.size < (s.tool === 'smudge' ? minSmudge : minBrush) || b.size > 350) return
     if (s.tool === 'smudge') {
       if (!canSmudge(b)) return
     } else if (s.tool !== 'paint' || !s.localPickup || !s.traction || !s.tip ||
@@ -173,13 +174,13 @@ export function oilBrushes(ps) {
     const dabs = []
     // Stroke.to may interpolate an entire canvas in a single call.
     // Defer submission, but keep all contacts and their original order.
-    s.movingOil = p => {
+    s.movingOil = (p, prior) => {
       if (dabs.length * stride === payload.byteLength) {
         const bigger = new ArrayBuffer(payload.byteLength * 2)
         new Uint8Array(bigger).set(new Uint8Array(payload))
         payload = bigger
       }
-      const dab = encode(payload, dabs.length * stride, s, p)
+      const dab = encode(payload, dabs.length * stride, s, p, undefined, prior)
       if (dab && mixed) {
         const u = new Uint32Array(payload, dabs.length * stride, stride / 4)
         u.set([l.width, l.height], 60)
@@ -205,7 +206,10 @@ export function oilBrushes(ps) {
     }
     function stop() {
       s.movingOil = undefined
-      if (current) idle = setTimeout(close, 5000)
+      if (current) {
+        current.stop()
+        idle = setTimeout(close, 5000)
+      }
     }
     return {
       mixed,
@@ -325,6 +329,14 @@ function rolling(page, program, pool, s, edits) {
     d.queue.submit([encoder.finish()])
   }
 
+  // Start returning tiles behind the brush before its next contact
+  // needs the space. They keep their slots until unpacked. A reversal
+  // into them, a full cache or a handoff must wait for that one copy.
+  let pending, fault, stopped = false
+  function retire(keys) {
+    const done = read(keys).catch(error => { fault = error }).finally(() => { pending = undefined })
+    pending = { keys: new Set(keys), done }
+  }
   async function read(keys, tip = false) {
     keys.sort((a, b) => slots[a] - slots[b])
     const size = keys.length * (tileBytes + (wake ? N * 40 : 0))
@@ -352,6 +364,7 @@ function rolling(page, program, pool, s, edits) {
       }
       d.queue.submit([enc.finish()])
       await dest.mapAsync(GPUMapMode.READ)
+      if (stopped) return // cancelled touch, closed document or device loss
       const buffer = dest.getMappedRange()
       unpack(page, s, keys, buffer, pool.mixed)
       if (tip) s.tufts.set(new Float32Array(buffer, size, 2048))
@@ -377,6 +390,7 @@ function rolling(page, program, pool, s, edits) {
   // Split a fast jump at contact boundaries. Never thin the samples to
   // make them fit. Small packets can share a transfer on the next move.
   function submit(dabs, payload, start = 0) {
+    if (fault) throw fault
     let end = start, remaining = free.length
     const keys = new Set()
     while (end < dabs.length && end - start < batch) {
@@ -387,6 +401,7 @@ function rolling(page, program, pool, s, edits) {
         for (let x = x0 & ~63; x < x1; x += 64) {
           const k = l.key(x, y)
           if (keys.has(k)) continue
+          if (pending?.keys.has(k)) return pending.done.then(() => submit(dabs, payload, start))
           extra.push(k)
           if (!resident.has(k)) need++
         }
@@ -397,20 +412,33 @@ function rolling(page, program, pool, s, edits) {
       end++
     }
     if (end === start) {
+      if (pending) return pending.done.then(() => submit(dabs, payload, start))
       const leaving = outside(dabs[start].bounds)
       if (!leaving.length) throw Error('Oil footprint exceeds the working set')
       return read(leaving).then(() => submit(dabs, payload, start))
     }
     draw(keys, dabs, payload, start, end)
-    const leaving = outside(dabs[end - 1].bounds)
     if (end < dabs.length) {
+      if (pending) return pending.done.then(() => submit(dabs, payload, end))
+      const leaving = outside(dabs[end - 1].bounds)
       if (leaving.length) return read(leaving).then(() => submit(dabs, payload, end))
       return submit(dabs, payload, end)
     }
+    // Leave room for a fast move while the oldest tiles return. Cap
+    // each background transfer at ~5 MiB of oil plus any buried wash.
+    if (!pending && free.length < 40) {
+      const leaving = outside(dabs[end - 1].bounds)
+      if (leaving.length >= 18) retire(leaving.slice(0, 28))
+    }
     dabs.length = 0
-    // Retain the trailing footprint for reversals. Evict in larger
-    // groups as the working set fills, leaving space for the next dab.
-    if (free.length < 12 && leaving.length >= 12) return read(leaving)
   }
-  return { submit, drain: () => read([...resident], true) }
+  return {
+    submit,
+    stop() { stopped = true },
+    async drain() {
+      if (pending) await pending.done
+      if (fault) throw fault
+      await read([...resident], true)
+    },
+  }
 }

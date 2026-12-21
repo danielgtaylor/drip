@@ -20,7 +20,7 @@ type Props = {
   setView: (v: View) => void
   refImage?: Reference
   pick: (point: Point) => void
-  change: () => void
+  change: (painted: boolean) => void
   warn: (msg: string) => void
   setFitScale: (scale: number) => void
   pressure: PressureSettings
@@ -86,19 +86,30 @@ export function Surface({
     pinch = useRef<Pinch>(),
     palms = useRef(new Set<number>())
   const { width, height } = studio.spec
+  function sizeArt(zoom: number) {
+    art.current!.style.width = width * scale.current * zoom + 'px'
+    art.current!.style.height = height * scale.current * zoom + 'px'
+  }
   useLayoutEffect(() => {
     const container = frame.current!
     function resize() {
-      scale.current = Math.min(container.clientWidth / width, container.clientHeight / height)
+      const w = container.clientWidth, h = container.clientHeight
+      if (!w || !h) return
+      const before = scale.current
+      scale.current = Math.min(w / width, h / height)
       setFitScale(scale.current)
-      art.current!.style.width = width * scale.current * view.zoom + 'px'
-      art.current!.style.height = height * scale.current * view.zoom + 'px'
+      // Retain the centre of the drawing across a rotation or split view.
+      const { zoom, x, y } = currentView.current
+      const ratio = scale.current / before
+      limit({ zoom, x: x * ratio, y: y * ratio })
+      sizeArt(zoom)
     }
     const observer = new ResizeObserver(resize)
     observer.observe(container)
     resize()
     return () => observer.disconnect()
-  }, [width, height, view.zoom, setFitScale])
+  }, [studio, width, height, setFitScale, setView])
+  useLayoutEffect(() => sizeArt(view.zoom), [view.zoom])
   useLayoutEffect(() => {
     const parent = stack.current!
     const children = [studio.base, ...studio.sheets.map((s) => studio.live?.display(s) ?? s.canvas)]
@@ -143,10 +154,13 @@ export function Surface({
   )
 
   function limit(v: View) {
-    const w = (frame.current!.clientWidth + width * scale.current * v.zoom) / 2 - 44
-    const h = (frame.current!.clientHeight + height * scale.current * v.zoom) / 2 - 44
+    const w = Math.max(0, (frame.current!.clientWidth + width * scale.current * v.zoom) / 2 - 44)
+    const h = Math.max(0, (frame.current!.clientHeight + height * scale.current * v.zoom) / 2 - 44)
     // A burst of scroll or magnification events can precede one render.
-    currentView.current = { zoom: v.zoom, x: clamp(v.x, -w, w), y: clamp(v.y, -h, h) }
+    const x = clamp(v.x, -w, w), y = clamp(v.y, -h, h)
+    const current = currentView.current
+    if (current.zoom === v.zoom && current.x === x && current.y === y) return
+    currentView.current = { zoom: v.zoom, x, y }
     setView(currentView.current)
   }
   function relative(p: Vec) {
@@ -269,7 +283,7 @@ export function Surface({
       window.removeEventListener('drip-magnify', magnify)
       window.removeEventListener('drip-trackpad', trackpad)
     }
-  })
+  }, [studio, setView, settings, busy, brush, tool])
 
   function point(e: PointerEvent, rect: DOMRect, d?: Drag, event = e): Point {
     const tablet = e.pointerType === 'mouse' ? tabletSample() : undefined
@@ -309,7 +323,7 @@ export function Surface({
       if (!d.beginTouch) studio.input.cancelTouch()
       d.beginTouch = undefined
       drawing.current = false
-      change()
+      change(false)
     }
   }
   function start(e: Pointer) {
@@ -340,9 +354,7 @@ export function Surface({
         if (d?.kind === 'paint' && !d.beginTouch) {
           // Keep the mark if the artist switches to navigation mid-stroke.
           // Two contacts landing together must still leave no dot.
-          if (d.pressure?.hasPath) studio.input.finish()
-          else studio.input.cancelTouch()
-          change()
+          interruptTouch(d)
         }
         gauge.current!.hidden = true
         drawing.current = false
@@ -456,7 +468,7 @@ export function Surface({
     const value = force ? Math.sqrt(force) : e.pointerType === 'pen' ? 1 : manual
     const pressure = blade ? 0.09 + 0.91 * value : bristles ? spread(value) : 0.2 + 0.8 * value
     const diameter = brush.shape === 'rigger' ? Math.max(1, brush.size * riggerWidth(value) + .36) : brush.size * pressure
-    const d = Math.max(5, diameter * scale.current * view.zoom)
+    const d = Math.max(5, diameter * scale.current * currentView.current.zoom)
     c.style.width = d + 'px'
     c.style.height = (blade ? clamp(d / 16, 3, 6) : flat ? Math.max(4, d * 0.36) : d) + 'px'
     c.style.borderRadius = flat ? '14% / 36%' : ''
@@ -512,6 +524,14 @@ export function Surface({
     if (d.pressure && !d.control && !gauge.current!.hidden)
       showPressure(d.pressure.value, e.clientX, e.clientY)
   }
+  // A system gesture can take capture mid-line. Keep the line, but
+  // withdraw a stationary touch that was probably the start of a pinch.
+  function interruptTouch(d: Drag) {
+    const keep = !!d.pressure?.hasPath
+    if (keep) studio.input.finish()
+    else studio.input.cancelTouch()
+    change(keep)
+  }
   function end(e: Pointer) {
     if (palms.current.delete(e.pointerId)) return
     if (fingers.current.delete(e.pointerId)) {
@@ -535,9 +555,8 @@ export function Surface({
     drag.current = undefined
     if (d.kind === 'paint') {
       if (d.touch && e.type !== 'pointerup') {
-        if (!d.beginTouch) studio.input.cancelTouch()
         drawing.current = false
-        change()
+        if (!d.beginTouch) interruptTouch(d)
         return
       }
       d.beginTouch?.()
@@ -551,7 +570,7 @@ export function Surface({
       }
       studio.input.finish()
       drawing.current = false
-      change()
+      change(true)
     }
     if (e.pointerType !== 'mouse') cursor.current!.hidden = true
   }

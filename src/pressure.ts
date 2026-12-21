@@ -77,6 +77,14 @@ function diameter({ pointerType, width = 0, height = 0 }: Motion) {
   return Number.isFinite(size) ? size : 0
 }
 
+// Screen pixels per millisecond. Give normal drawing a wide, steady
+// range around Firmness, easing into the slow press and fast flick.
+const slow = 0.36, flick = 0.9, fullTaper = 1.6
+function ease(t: number) {
+  const x = clamp(t)
+  return x * x * (3 - 2 * x)
+}
+
 // Measure before zoom and the pulled string. All inputs end up in the same
 // pressure channel, so replays don't depend on this device or its calibration.
 export class BrushPressure {
@@ -88,7 +96,7 @@ export class BrushPressure {
   private settings: PressureSettings
   private range: FingerRange
   private initialSize = 0
-  private speed = 0.36
+  private speed = slow
   private moved = false
   private anchor?: number
   private forceTime?: number
@@ -180,11 +188,10 @@ export class BrushPressure {
         return this.value
     }
     if (ds) {
-      this.speed += (Math.min(2.5, ds / dt) - this.speed) * (1 - Math.exp(-dt / 32))
+      this.speed += (Math.min(2.5, ds / dt) - this.speed) * (1 - Math.exp(-dt / 24))
       const base = this.settings.firmness / 100
-      const v = (this.speed / 0.36) ** 1.85
-      const target =
-        this.speed < 0.36 ? base + (1 - base) * (1 - v) * 0.92 : 0.05 + (base - 0.05) * (2 / (1 + v))
+      const target = base + 0.92 * (1 - base) * ease(1 - this.speed / slow)
+        - (base - 0.05) * ease((this.speed - flick) / (fullTaper - flick))
       this.value += (target - this.value) * (1 - Math.exp(-dt / 18))
     }
     return this.value

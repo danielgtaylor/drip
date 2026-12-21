@@ -19,6 +19,7 @@ struct Dab {
   origin:vec4f,           // integer anchors for the fractional tip and drag centers
   atlas:vec4u,            // optional packet-local rectangle of tiles
   phase:vec4u,            // bristle index gradients, phase at anchor, mixed contact
+  squeeze:vec4f,          // previous pressure and squared ratio of contact radii
 }
 struct Paste {
   dye:vec4f, lower:vec4f, h:f32, base:f32, finish:u32, under:u32
@@ -257,7 +258,11 @@ fn deposit(p:vec2u, source:Paste, index:u32)->Paste{
     select((tooth+.42*pool)*(1.+skim),(tooth*.36+pool*.26)*(1.+.65*skim),roundTip));
   if(roundTip){weight+=(1.-weight)*sat((5.-r)/3.6);}
   if(weight==0.){return a;}
-  let strength=(.22+.78*pressure)*sat((1.-dist)/d.hairs.z);
+  var strength=(.22+.78*pressure)*sat((1.-dist)/d.hairs.z);
+  if(d.squeeze.x>0.){
+    let last=sat((1.-dist*d.squeeze.y)/d.hairs.z);
+    strength=max(0.,strength-(.22+.78*d.squeeze.x)*last);
+  }
   let section=profile(s*1024.+(pool*330.+d.grain.y*180.*(1.-across))/r*select(1.,.3,roundTip));
   let flank=select(abs(cross)+.046*pool+.016*tooth,abs(trace)+.007*pool+.002*tooth,roundTip);
   let lip=sat(1.-abs(flank-select(.855,.89,roundTip))*select(7.,12.,roundTip));

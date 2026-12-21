@@ -1,18 +1,19 @@
-import { cache, resume } from './cache.ts'
+import { cache, discardCache, resume } from './cache.ts'
 import { canvas, rebuild, loadSample, starter, Studio, validate } from './studio.ts'
 import type { Project } from './studio.ts'
-import { bounded, type RestoreOptions } from './recovery.ts'
+import { bounded, serializeProject, type RestoreOptions } from './recovery.ts'
 import { library, type Card, type Painting } from './library.ts'
 
 const tabKey = 'drip.open'
 let halted = false
 let snapshots = Promise.resolve()
-let cachedLog: string | undefined
+let lowSpace = false
 let active: Studio | undefined
 
 type DocumentState = {
   card?: Card
   durable?: string
+  cached?: string
   tail: Promise<boolean>
   lastPreview: number
   stalePreview?: boolean
@@ -49,10 +50,11 @@ export async function loadPainting() {
 }
 
 // A stalled tile snapshot must never delay the next stroke log.
-function snapshot(studio: Studio, log: string, expected = log) {
+function snapshot(studio: Studio, log: string) {
   snapshots = snapshots.then(async () => {
-    if (cachedLog === log || documentFor(studio).durable !== log || halted) return
-    if (await cache(studio, log, expected)) cachedLog = log
+    const doc = documentFor(studio)
+    if (lowSpace || halted || !doc.card || doc.cached === log || doc.durable !== log) return
+    if (await cache(studio, log, doc.card.id)) doc.cached = log
   }).catch(() => {})
 }
 export function flushing() {
@@ -80,18 +82,28 @@ export function saveLocal(studio: Studio, tiles = true, leaving = false): Promis
   if (halted) return Promise.resolve(false)
   const doc = documentFor(studio)
   let log: string
-  try { log = JSON.stringify(studio.project) } catch { return Promise.resolve(false) }
+  try { log = serializeProject(studio.project) } catch { return Promise.resolve(false) }
   const name = studio.spec.name
   const now = performance.now()
-  const image = (leaving || now - doc.lastPreview >= 6000) && (doc.durable !== log || doc.stalePreview || !doc.card?.preview)
+  const image = !lowSpace && (leaving || now - doc.lastPreview >= 6000) && (doc.durable !== log || doc.stalePreview || !doc.card?.preview)
     ? preview(studio) : undefined
   if (image) doc.lastPreview = now
   doc.tail = doc.tail.then(async () => {
     if (halted) return false
     if (doc.durable !== log) {
-      doc.card = await library.write(doc.card, { name, log, preview: image })
+      try {
+        doc.card = await library.write(doc.card, { name, log, preview: image })
+      } catch (error) {
+        if (lowSpace || !(error instanceof DOMException) || error.name !== 'QuotaExceededError') throw error
+        // Reclaim only the optional tile cache. Retry without a thumbnail
+        // and keep the space available for the rest of this session.
+        lowSpace = true
+        await bounded(discardCache(), 2000).catch(() => {})
+        if (halted) return false
+        doc.card = await library.write(doc.card, { name, log })
+      }
       doc.durable = log
-      doc.stalePreview = !image
+      doc.stalePreview = !image || doc.card.preview !== image
       if (studio === active) remember(doc.card.id)
     } else if (leaving && image && doc.card) {
       const card = doc.card
@@ -119,7 +131,7 @@ export async function openLocal(saved?: Painting, options: RestoreOptions = {}) 
   validate(project)
   if (project.spec.sample) await loadSample()
   options.signal?.throwIfAborted()
-  const cached = await resume(project, options.signal).catch(() => undefined)
+  const cached = await resume(project, card.id, options.signal).catch(() => undefined)
   options.signal?.throwIfAborted()
   const studio = cached
     ? await rebuild(cached.studio, project, cached.tail, options)
@@ -127,9 +139,9 @@ export async function openLocal(saved?: Painting, options: RestoreOptions = {}) 
   options.signal?.throwIfAborted()
   const doc = documentFor(studio)
   doc.card = card
-  doc.durable = JSON.stringify(studio.project)
+  doc.durable = serializeProject(studio.project)
   if (!cached || cached.refresh) snapshot(studio, doc.durable)
-  else cachedLog = doc.durable
+  else doc.cached = doc.durable
   return studio
 }
 
@@ -211,6 +223,7 @@ export async function checkResume() {
   const elapsed = Math.round(performance.now() - start)
   await snapshots
   if ((await loadPainting())?.log !== saved.log) throw Error('Autosave changed during check')
-  if (cachedLog !== documentFor(studio).durable) throw Error('Snapshot was not committed')
+  const doc = documentFor(studio)
+  if (doc.cached !== doc.durable) throw Error('Snapshot was not committed')
   return 'Canvas ready in ' + elapsed + ' ms. Snapshot committed. Autosave unchanged.'
 }

@@ -15,12 +15,29 @@ import type { Paper } from './materials.ts'
 import { dab, paperIcon } from './swatches.ts'
 
 const sizes = [
-  { w: 1800, h: 1200, inches: '6 × 4 in' },
-  { w: 2100, h: 1500, inches: '7 × 5 in' },
-  { w: 2400, h: 1800, inches: '8 × 6 in' },
-  { w: 1500, h: 1500, inches: '5 × 5 in' },
-  { w: 1200, h: 900, inches: '4 × 3 in' },
+  { w: 1800, h: 1200 },
+  { w: 2100, h: 1500 },
+  { w: 2400, h: 1800 },
+  { w: 1500, h: 1500 },
+  { w: 1200, h: 900 },
 ]
+function initialSize() {
+  const phone = matchMedia('(max-width: 650px), (pointer: coarse) and (max-height: 500px)').matches
+  return phone ? sizes.length - 1 : 0
+}
+function initialLayout() {
+  // A portrait tablet with controls below the canvas can still have a
+  // landscape painting area. Use the space that the paper actually fits.
+  const frame = document.querySelector('.surface .frame')
+  const portrait = frame ? frame.clientHeight > frame.clientWidth : innerHeight > innerWidth
+  return portrait ? 'portrait' : 'landscape'
+}
+export function blankPaper(): Spec {
+  const { w, h } = sizes[initialSize()]
+  const portrait = initialLayout() === 'portrait'
+  return { name: 'Untitled', width: portrait ? h : w, height: portrait ? w : h, paper: 'cold', sample: false }
+}
+
 export function NewPainting({
   create,
   hasWork,
@@ -31,8 +48,8 @@ export function NewPainting({
   save: () => void
 }) {
   const [name, setName] = useState('')
-  const [index, setIndex] = useState(0)
-  const [layout, setLayout] = useState<'landscape' | 'portrait'>('landscape')
+  const [index, setIndex] = useState(initialSize)
+  const [layout, setLayout] = useState<'landscape' | 'portrait'>(initialLayout)
   const [paper, setPaper] = useState<Paper>('cold')
   const { w, h } = sizes[index]
   const width = layout === 'landscape' ? w : h,
@@ -59,11 +76,10 @@ export function NewPainting({
         Canvas size
         <span class="select-wrap">
           <select value={index} onChange={(e) => setIndex(+e.currentTarget.value)}>
-            {sizes.map((s, i) => (
-              <option value={i}>
-                {s.inches} · {s.w} × {s.h} px
-              </option>
-            ))}
+            {sizes.map((s, i) => {
+              const [x, y] = layout === 'landscape' ? [s.w, s.h] : [s.h, s.w]
+              return <option value={i}>{x / 300} × {y / 300} in · {x} × {y} px</option>
+            })}
           </select>
           <Icon i={ChevronDown} size={16} />
         </span>

@@ -241,7 +241,13 @@ export class Stroke {
       // pen never sucks up the previous mark or stamps a second dot.
       if (this.pending && a.pressure > p.pressure) this.last = a
       if (p.pressure > this.peak + 0.015 && this.tool !== 'smudge') {
-        if (!this.pending) this.dab(p, true, this.peak)
+        if (!this.pending) {
+          // Once the hairs have a direction, widen the same contact.
+          // A fresh press here would stamp a disk across the strands.
+          const { shape } = this.brush
+          const widen = this.distance > 0 && this.localPickup && this.tip && (shape === 'round' || shape === 'flat')
+          this.dab(p, !widen, this.peak)
+        }
         this.peak = p.pressure
         this.remaining = this.spacing(p)
       }
@@ -341,12 +347,12 @@ export class Stroke {
   }
 
   contact?: (p: Point, first: boolean, prior: number) => void
-  // Presses and squeezes stay on the CPU. The moving oil kernel shares
-  // this stroke's tangent, splay, spacing and first-contact state.
-  movingOil?: (p: Point) => void
+  // The CPU seats the initial press. Moving and widening contacts
+  // share this stroke's tangent, splay, spacing and first-contact state.
+  movingOil?: (p: Point, prior?: number) => void
   private dab(p: Point, first: boolean, prior = 0, batch?: OilBatch) {
     if (this.contact) return this.contact(p, first, prior)
-    if (!first && this.movingOil) return this.movingOil(p)
+    if (!first && this.movingOil) return this.movingOil(p, prior)
     const { layer, brush, tool } = this
     const oil = brush.medium === 'oil'
     const shape = tool === 'paint' || tool === 'smudge' ? brush.shape : 'round'
@@ -366,7 +372,7 @@ export class Stroke {
     // Pull the wet bed before laying down fresh paint. Skip the footprint
     // already touched by this stroke so it doesn't comb its own deposit.
     if (tool === 'paint' && oil && this.original && brush.smear) {
-      if (!first && this.traction) {
+      if (!first && !prior && this.traction) {
         const pull = this.traction
         this.drag ??= new OilDrag()
         this.drag.drag(

@@ -33,8 +33,22 @@ test('starting firmness, speed taper and resampling are independent of canvas sc
   }
   assert.equal(draw(false, 8, 2), 0.65)
   assert.ok(draw(true, 16, 0.08) > 0.85)
+  for (const speed of [0.4, 0.65, 0.9]) assert.equal(draw(true, 16, speed), 0.65)
+  assert.ok(draw(true, 16, 1) > 0.6)
   assert.ok(draw(true, 16, 1.5) < 0.2)
-  assert.ok(Math.abs(draw(true, 4, 0.8) - draw(true, 16, 0.8)) < 0.02)
+  assert.ok(Math.abs(draw(true, 4, 1.25) - draw(true, 16, 1.25)) < 0.02)
+})
+
+test('speed holds custom firmness until a flick and recovers on a normal stroke', () => {
+  const tip = new BrushPressure(mouse(0, 0), { ...auto, firmness: 80 }, new FingerRange())
+  let t = 0, x = 0
+  function stroke(dx: number, count: number) {
+    for (let i = 0; i < count; i++) tip.sample(mouse(x += dx, t += 8))
+    return tip.value
+  }
+  assert.equal(stroke(6, 12), 0.8)
+  assert.ok(stroke(16, 8) < 0.2)
+  assert.ok(stroke(6, 12) > 0.76)
 })
 
 test('pinch has first refusal and an established mark can be adjusted without changing the next stroke', () => {

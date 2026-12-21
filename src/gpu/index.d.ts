@@ -1,6 +1,7 @@
 import type { Studio, Sheet, Command } from '../studio.ts'
 import type { Layer } from '../paint.ts'
 import type { Point } from '../materials.ts'
+import type { RestoreOptions } from '../recovery.ts'
 
 export interface Film {
   layer: Layer
@@ -13,8 +14,8 @@ export interface Live {
   finish(): void
   rinse(): void
   cancelTouch(): void
-  undo(): void | Promise<void>
-  redo(): void | Promise<void>
+  undo(options?: RestoreOptions): void | Promise<void>
+  redo(options?: RestoreOptions): void | Promise<void>
   advance(deadline: number): boolean
   showWater(value: boolean): void
   isWet(layer: Layer): boolean | undefined
@@ -27,6 +28,7 @@ export interface Live {
   readonly overlay?: HTMLCanvasElement
   readonly dirty: boolean
   readonly blocked: boolean
+  readonly recovering?: number
 }
 export function attach(studio: Studio, refresh: () => void): () => void
 export function warm(): void

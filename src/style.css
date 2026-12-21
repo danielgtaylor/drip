@@ -378,6 +378,13 @@ main::before {
   border-radius: 11px;
   position: relative;
 }
+.paint-tools,
+.other-tools {
+  display: contents;
+}
+.inspector-trigger span {
+  display: none;
+}
 .brush-settings .peel { width: 100%; color: #08766d; background: #dff4ee; }
 .tools button.active {
   background: var(--blue);
@@ -1006,8 +1013,7 @@ h2 {
   min-width: 0;
 }
 .panel-new,
-.panel-replace,
-.panel-help {
+.panel-replace {
   width: 364px;
   padding: 24px;
 }
@@ -1251,10 +1257,35 @@ select {
   min-height: 30px;
   font-size: 13px;
 }
+.panel-help {
+  width: 1152px;
+  padding: 0 24px 24px;
+}
+.panel-help .panel-heading {
+  position: sticky;
+  top: 0;
+  margin: 0 -6px 0 0;
+  padding: 16px 0;
+  background: #fff;
+}
+.guide {
+  display: grid;
+  grid-template-columns: 1fr 1fr clamp(144px, 15vw, 172px);
+  gap: 20px clamp(22px, 2.5vw, 32px);
+}
+.guide h3 {
+  font-size: 14px;
+  font-weight: 610;
+  letter-spacing: -0.015em;
+  margin: 0;
+}
+.guide p + h3 {
+  margin-top: 20px;
+}
 .guide p {
-  margin-top: 14px;
+  margin-top: 9px;
   color: #5a606b;
-  line-height: 1.6;
+  line-height: 1.55;
 }
 .guide b {
   color: #252930;
@@ -1262,14 +1293,54 @@ select {
 }
 .shortcuts {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 9px 23px;
-  margin: 18px 0;
+  gap: 10px 28px;
+  margin-top: 10px;
   font-weight: 530;
 }
 .shortcuts span {
   display: flex;
+  align-items: center;
   justify-content: space-between;
+}
+@media (min-width: 900px) and (max-height: 660px),
+  (min-width: 900px) and (max-width: 1110px) {
+  .panel-help {
+    width: 1272px;
+    padding: 0 20px 20px;
+  }
+  .panel-help .panel-heading {
+    padding: 12px 0;
+  }
+  .shortcuts {
+    row-gap: 8px;
+  }
+  .guide p {
+    margin-top: 7px;
+    line-height: 1.45;
+  }
+}
+@media (max-width: 899px) {
+  .guide {
+    grid-template-columns: 1fr 1fr;
+  }
+  .guide-keys {
+    grid-column: 1 / -1;
+  }
+  .shortcuts {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+@media (max-width: 650px) {
+  .panel-help {
+    padding: 0 18px 18px;
+  }
+  .guide {
+    grid-template-columns: 1fr;
+  }
+  .shortcuts {
+    grid-template-columns: 1fr 1fr;
+    column-gap: 16px;
+  }
 }
 kbd {
   border-radius: 4px;
@@ -1316,6 +1387,11 @@ kbd {
   gap: 12px;
   padding: 6px 6px 6px 16px;
   pointer-events: auto;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.notice.autosave-off span {
+  flex: 1 1 190px;
 }
 .notice.autosave-off button,
 .notice.autosave-off button:hover {
@@ -1364,8 +1440,7 @@ kbd {
     top: calc(env(safe-area-inset-top) + var(--header) + 84px);
   }
 }
-/* The first-visit invitation sits just above the dock, clear of the
-   middle of the sheet and the autosave banner. It never takes a touch. */
+/* Only the explicit blank paper action intercepts a touch. */
 .welcome {
   position: absolute;
   left: calc((100% + var(--tools) + var(--ref) - var(--inspector)) / 2);
@@ -1381,7 +1456,26 @@ kbd {
   text-align: center;
   text-wrap: balance;
   pointer-events: none;
-  animation: welcome 0.6s 0.8s both;
+  animation: welcome 0.3s both;
+}
+.start-options {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: -5px -10px -5px 0;
+}
+.welcome button.link {
+  padding: 9px 12px;
+  border-radius: 8px;
+  pointer-events: auto;
+  font-weight: 600;
+  color: #2559b6;
+  background: #eaf1ff;
+  white-space: nowrap;
+}
+@media (max-width: 356px), (max-height: 530px) {
+  .welcome .start-options b { display: none; }
+  .start-options { margin-left: -10px; }
 }
 .welcome b {
   display: block;
@@ -1649,6 +1743,20 @@ kbd {
   }
   .inspector-dismiss {
     z-index: 6;
+    border-radius: 0;
+    background: #17212e38;
+  }
+  .inspector-dismiss button {
+    display: grid;
+    place-items: center;
+    width: 42px;
+    height: 44px;
+    border-radius: 12px;
+    background: white;
+    box-shadow: var(--shadow);
+    position: absolute;
+    top: calc(env(safe-area-inset-top) + var(--header) + 16px);
+    right: calc(env(safe-area-inset-right) + 265px);
   }
   .dock {
     left: 50%;
@@ -1690,7 +1798,7 @@ kbd {
 @media (max-width: 650px) {
   .header-left .rule,
   .header-center .rule,
-  .header-center button:nth-child(n + 3),
+  .header-center button:nth-child(n + 3):not(.fit),
   .help {
     display: none;
   }
@@ -1713,6 +1821,8 @@ kbd {
   }
   .file .btn {
     font-size: 13px;
+    min-width: 0;
+    width: 100%;
     max-width: 32vw;
     gap: 6px;
     padding: 0;
@@ -1803,29 +1913,35 @@ kbd {
     gap: 7px;
   }
 }
-@media (max-height: 530px) and (min-width: 651px) {
+@media (max-height: 530px) and (min-width: 531px) {
   body {
     --header: 44px;
     --gutter: 9px;
     --bar-height: 42px;
   }
   .frame {
+    left: calc(var(--ref) + 102px);
     top: 12px;
     bottom: 58px;
     right: 87px;
   }
   .tools {
     display: grid;
+    left: var(--gutter);
+    top: 50%;
+    transform: translateY(-50%);
+    bottom: auto;
     grid-template-columns: 1fr 1fr;
     width: auto;
   }
   .tools .tool-sample {
-    margin-top: 0;
+    margin: 0;
   }
   .tools .tool-sample::before,
   .help {
     display: none;
   }
+  .welcome { bottom: 62px; }
 }
 
 @font-face {
@@ -1847,6 +1963,7 @@ kbd {
 /* Keep the fitted painting visible as the lamp moves. Use the space
    reserved for brushes whenever the inspector has its own column. */
 @media (min-width: 801px) and (min-height: 634px) {
+  .inspector-dismiss { display: none; }
   main:has(.panel-light) .inspector {
     visibility: hidden;
   }
@@ -2030,8 +2147,50 @@ kbd {
   line-height:1.5;
   margin:14px 0 0;
 }
-@media (max-width: 490px) {
-  .tools button { width:calc((100vw - 72px) / 11); }
+/* On narrow screens, use the free space opposite the brush controls for
+   the picker, hand and rinse. Leave the full height between the two rows
+   for the paper, including when a portrait sheet is fitted. */
+@media (max-width: 530px) {
+  .tools { display: contents; }
+  .paint-tools,
+  .other-tools {
+    display: flex;
+    position: absolute;
+    z-index: 2;
+    border-radius: 14px;
+    padding: 4px;
+  }
+  .paint-tools {
+    bottom: 69px;
+    width: min(392px, 100% - 16px);
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .other-tools {
+    left: var(--gutter);
+    top: 10px;
+  }
+  .tools button {
+    flex: 1 1 44px;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+  .tools .tool-sample { margin: 0; }
+  .tools .tool-sample::before { display: none; }
+  .inspector-trigger {
+    height: 52px;
+    top: 10px;
+    padding: 0 12px;
+    gap: 9px;
+  }
+  .inspector-trigger span { display: inline; }
+  .with-ref .inspector-trigger span { display: none; }
+  .with-ref .beside {
+    left: calc(var(--gutter) + 148px);
+    width: min(30vw, 100% - 2 * var(--gutter) - 232px);
+  }
+  .welcome { bottom: 134px; }
 }
 @media (max-height: 610px) {
   .help { display: none; }
@@ -2417,10 +2576,48 @@ kbd {
   .inspector.expanded .paste-row button {
     min-height: 36px;
   }
-  .inspector.expanded .swatches {
-    grid-template-columns: repeat(4, 44px);
-    justify-content: space-between;
+  .swatches button::before {
+    content: '';
+    position: absolute;
+    inset: -1.5px -3px;
   }
+}
+/* A wider drawer fits the same six columns of paint as the full palette
+   while keeping room to close it on the smallest screens. */
+@media (pointer: coarse) and (max-width: 800px), (pointer: coarse) and (max-height: 633px) {
+  .app {
+    --drawer: min(332px, 100vw - env(safe-area-inset-left) - env(safe-area-inset-right) - 56px);
+  }
+  .inspector.expanded {
+    width: var(--drawer);
+    right: 4px;
+    gap: 8px;
+    overscroll-behavior: contain;
+  }
+  .inspector-dismiss button {
+    right: calc(env(safe-area-inset-right) + var(--drawer) + 6px);
+  }
+  .inspector.expanded .card {
+    padding: 9px 12px;
+  }
+  .inspector.expanded .swatches {
+    margin: 6px auto;
+    gap: 4px;
+    max-width: 284px;
+  }
+  .inspector.expanded .swatches button::before {
+    inset: -2px;
+  }
+  .inspector.expanded .brush-select {
+    margin-block: 6px;
+  }
+  .inspector.expanded.oil-inspector {
+    top: 4px;
+    max-height: calc(100% - 8px);
+  }
+  .inspector.expanded.oil-inspector .card { padding-block: 6px; }
+  .inspector.expanded .oil-finish { padding-top: 4px; }
+  .inspector.expanded .layers-trigger { height: 44px; }
 }
 @media (pointer: coarse) and (max-width: 650px),
   (pointer: coarse) and (orientation: portrait) and (min-width: 651px) and (min-height: 928px) {
@@ -2434,7 +2631,10 @@ kbd {
     right: max(-4.5px, min(0px, (100% - 44px) / 2));
   }
 }
-@media (pointer: coarse) and (max-height: 530px) and (min-width: 651px) {
+@media (pointer: coarse) and (max-width: 530px) {
+  .tools .btn::after { inset: 0; }
+}
+@media (pointer: coarse) and (max-height: 530px) and (min-width: 531px) {
   .tools .btn::after {
     inset: -1.5px;
   }

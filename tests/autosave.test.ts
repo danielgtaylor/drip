@@ -117,6 +117,24 @@ test('rapid writes commit in order and reload prefers the tab’s own painting',
   assert.equal((await loadPainting())?.log, draft('Elsewhere').log)
 })
 
+test('a quota failure retries the project before reporting failure', async () => {
+  const mine = painting('Snow day')
+  const write = library.write
+  let attempts = 0
+  try {
+    library.write = async (card, draft) => {
+      if (++attempts === 1) throw new DOMException('Full', 'QuotaExceededError')
+      assert.equal(draft.preview, undefined)
+      return write.call(library, card, draft)
+    }
+    assert.equal(await saveLocal(mine, false), true)
+    assert.equal(attempts, 2)
+    assert.equal((await library.read(currentCard(mine)!.id))?.log, draft('Snow day').log)
+  } finally {
+    library.write = write
+  }
+})
+
 test('a full store reports failure, keeps the previous painting and can retry', async () => {
   const mine = painting('Pines')
   assert.equal(await saveLocal(mine, false), true)

@@ -107,7 +107,7 @@ export function PressurePanel({ settings, range, set }: Props) {
         {settings.mode === 'auto'
           ? 'Press on a Force Touch trackpad or roll from fingertip to pad on a touchscreen. Drip uses speed if neither signal is available.'
           : settings.mode === 'speed'
-            ? 'Move slowly for a fuller stroke or flick to taper. Firmness sets the starting pressure.'
+            ? 'Normal strokes stay at the chosen firmness. Slow down for a fuller stroke or flick to taper.'
             : 'Keep the brush at the same pressure throughout the stroke.'}
       </p>
       <Range

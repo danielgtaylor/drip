@@ -8,13 +8,15 @@ Paint with watercolors that run down the page, drag a palette knife through wet 
 
 ## Try it
 
-Open the painting title in the top left and choose **New painting** for a blank page, or **Examples** for eight editable studies.
+Drag on the lake or choose **Start with blank paper** on the first visit. The title menu has **New painting** for choosing a paper and size, and **Examples** for eight editable studies. Preview as many as you like. Editing a study adds your copy to **My paintings**.
 
 - **Rainfall** shows what happens when a wash reaches damp paper. Change the tilt while the water is moving, then use **Dry** to stop it.
 - **Spillway** lets you guide water around raised oil strokes. Try adding a little more with **Wet**.
 - **Gilt** shows how metal catches the light. Drag the lamp under **Light** and watch the reflections shift.
 
-Use a pen, fingertip, trackpad or mouse. With a mouse, speed up to taper a stroke. Pinch to zoom and use two fingers to pan, or hold Space and drag. Open **Studio guide** in the title menu for more controls.
+Use a pen, fingertip, trackpad or mouse. With a mouse, slow down for a fuller stroke or flick to taper. Pinch to zoom and use two fingers to pan, or hold Space and drag. Use **Fit canvas** to see the whole sheet again. To rest your hand on a tablet while drawing, turn on **Draw with pen only** in **Brush settings**. Open **Studio guide** in the title menu for more controls.
+
+On a phone, **Brush** opens the paint controls and palette. The picker, hand and rinse sit at the top of a narrow screen. A new phone canvas defaults to 4 × 3 inches at 300 dpi, oriented to fit the available space.
 
 ## Keep your paintings
 
