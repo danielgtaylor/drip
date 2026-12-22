@@ -27,6 +27,13 @@ export function savePressure(settings: PressureSettings) {
 }
 
 const penKey = 'drip.pen-only.v1'
+const offeredKey = 'drip.pen-offered.v1'
+export function offeredPenOnly() {
+  try { return localStorage.getItem(offeredKey) === 'true' } catch { return false }
+}
+export function rememberPenOffer() {
+  try { localStorage.setItem(offeredKey, 'true') } catch {}
+}
 export function penOnlySetting() {
   try {
     return localStorage.getItem(penKey) === 'true'
@@ -35,6 +42,7 @@ export function penOnlySetting() {
   }
 }
 export function savePenOnly(on: boolean) {
+  rememberPenOffer()
   try {
     localStorage.setItem(penKey, String(on))
   } catch {}

@@ -12,6 +12,7 @@ let active: Studio | undefined
 
 type DocumentState = {
   card?: Card
+  sourceName?: string
   durable?: string
   cached?: string
   tail: Promise<boolean>
@@ -29,6 +30,13 @@ function documentFor(studio: Studio) {
 }
 
 export const currentCard = (studio: Studio) => documentFor(studio).card
+// Keep just the imported basename in the local gallery. Never include a
+// device path or the source filename in the portable painting.
+export function importedFrom(studio: Studio, name?: string) {
+  const doc = documentFor(studio)
+  if (name) doc.sourceName = name.split(/[\\/]/).pop()
+  return doc.sourceName ?? doc.card?.sourceName
+}
 
 function remember(id?: number) {
   try {
@@ -84,6 +92,7 @@ export function saveLocal(studio: Studio, tiles = true, leaving = false): Promis
   let log: string
   try { log = serializeProject(studio.project) } catch { return Promise.resolve(false) }
   const name = studio.spec.name
+  const sourceName = importedFrom(studio)
   const now = performance.now()
   const image = !lowSpace && (leaving || now - doc.lastPreview >= 6000) && (doc.durable !== log || doc.stalePreview || !doc.card?.preview)
     ? preview(studio) : undefined
@@ -92,7 +101,7 @@ export function saveLocal(studio: Studio, tiles = true, leaving = false): Promis
     if (halted) return false
     if (doc.durable !== log) {
       try {
-        doc.card = await library.write(doc.card, { name, log, preview: image })
+        doc.card = await library.write(doc.card, { name, log, preview: image, sourceName })
       } catch (error) {
         if (lowSpace || !(error instanceof DOMException) || error.name !== 'QuotaExceededError') throw error
         // Reclaim only the optional tile cache. Retry without a thumbnail
@@ -100,7 +109,7 @@ export function saveLocal(studio: Studio, tiles = true, leaving = false): Promis
         lowSpace = true
         await bounded(discardCache(), 2000).catch(() => {})
         if (halted) return false
-        doc.card = await library.write(doc.card, { name, log })
+        doc.card = await library.write(doc.card, { name, log, sourceName })
       }
       doc.durable = log
       doc.stalePreview = !image || doc.card.preview !== image
@@ -145,21 +154,25 @@ export async function openLocal(saved?: Painting, options: RestoreOptions = {}) 
   return studio
 }
 
-export async function download(blob: Blob, name: string, signal?: AbortSignal) {
+async function dataURL(blob: Blob, signal?: AbortSignal) {
+  const reader = new FileReader()
+  await new Promise<void>((resolve, reject) => {
+    const cancel = () => reader.abort()
+    signal?.addEventListener('abort', cancel, { once: true })
+    reader.onloadend = () => signal?.removeEventListener('abort', cancel)
+    reader.onabort = () => reject(signal?.reason)
+    reader.onerror = () => reject(reader.error)
+    reader.onload = () => resolve()
+    reader.readAsDataURL(blob)
+  })
+  signal?.throwIfAborted()
+  return reader.result
+}
+
+export async function download(blob: Blob, name: string, signal?: AbortSignal, original?: string) {
   const native = window.webkit?.messageHandlers?.save
   if (native) {
-    const reader = new FileReader()
-    await new Promise<void>((resolve, reject) => {
-      const cancel = () => reader.abort()
-      signal?.addEventListener('abort', cancel, { once: true })
-      reader.onloadend = () => signal?.removeEventListener('abort', cancel)
-      reader.onabort = () => reject(signal?.reason)
-      reader.onerror = () => reject(reader.error)
-      reader.onload = () => resolve()
-      reader.readAsDataURL(blob)
-    })
-    signal?.throwIfAborted()
-    native.postMessage({ name, data: reader.result })
+    native.postMessage({ name, data: await dataURL(blob, signal), original: original ?? '' })
     return
   }
   const link = document.createElement('a')
@@ -170,16 +183,47 @@ export async function download(blob: Blob, name: string, signal?: AbortSignal) {
   link.remove()
   setTimeout(() => URL.revokeObjectURL(link.href), 60000)
 }
+
+export function supportsSharing(format: 'png' | 'jpg') {
+  if (window.webkit?.messageHandlers?.share) return true
+  try {
+    const type = format === 'jpg' ? 'image/jpeg' : 'image/png'
+    const image = new File(['x'], 'painting.' + format, { type })
+    return !!navigator.share && !!navigator.canShare?.({ files: [image] })
+  } catch { return false }
+}
+
+// A large export can outlive the web browser's permission to open a share
+// sheet from the original tap. Keep the file so another tap can share it.
+export async function shareImage(file: File): Promise<'done' | 'tap' | 'download'> {
+  const native = window.webkit?.messageHandlers?.share
+  if (native) {
+    native.postMessage({ name: file.name, data: await dataURL(file) })
+    return 'done'
+  }
+  try {
+    const payload = { files: [file] }
+    if (!navigator.canShare?.(payload)) return 'download'
+    if (navigator.userActivation?.isActive === false) return 'tap'
+    await navigator.share(payload)
+    return 'done'
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') return 'done'
+    if (error instanceof DOMException && error.name === 'NotAllowedError') return 'tap'
+    return 'download'
+  }
+}
 declare global {
   interface Window {
     dripSample?: string
+    dripImporting?: boolean
     dripCheckResume?: boolean
     dripResumeTest?: Promise<string>
     dripFlush?: () => Promise<boolean>
     dripPressure?: [number, number, number, number]
     dripForce?: number | null
     dripPreciseScroll?: boolean
-    webkit?: { messageHandlers?: { save?: { postMessage: (body: unknown) => void } } }
+    webkit?: { messageHandlers?: Partial<Record<'save' | 'importsReady' | 'share', { postMessage: (body: unknown) => void }>> }
   }
 }
 

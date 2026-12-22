@@ -2,6 +2,7 @@
   "name": "Drip",
   "short_name": "Drip",
   "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#ededea",
   "theme_color": "#fdfdfc",

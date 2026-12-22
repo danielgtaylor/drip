@@ -33,6 +33,94 @@ function mark(s: Studio, y: number, color: string, touch = false, brush: Partial
 // What the next dirty stroke of the default brush would carry.
 const carried = (s: Studio) => s.carryColor(defaultBrush)
 
+test('reopening from cached pixels seeds lazy Undo, preserving the brush, layer changes and paused wash', () =>
+  withSheet(async sheet => {
+    mark(sheet, 35, '#2855b9')
+    sheet.finish()
+    sheet.advance(Infinity)
+    const stain = sheet.residue
+    const before = sheet.current.layer.tiles.get(0)!.data.slice()
+    sheet.act({ kind: 'add' })
+    sheet.rinse()
+    mark(sheet, 90, '#d03a20')
+    sheet.finish()
+    sheet.act({ kind: 'delete' })
+    const doc = saved(sheet)
+    await cache(sheet, serializeProject(sheet.project), 31)
+    const hit = await resume(doc, 31)
+    assert.ok(hit && !hit.tail.entries.length)
+    const s = await rebuild(hit.studio, doc, hit.tail, {})
+    assert.equal(s.history.length, 4)
+    assert.ok(s.history.every(cp => cp.replay && !cp.bytes && !cp.changes.size && !cp.sheets.length))
+    const stop = new AbortController()
+    stop.abort()
+    await assert.rejects(s.undo(undefined, { signal: stop.signal })!, { name: 'AbortError' })
+    assert.deepEqual(saved(s), doc)
+    await s.undo()
+    assert.equal(s.selection, 2)
+    assert.ok(s.current.layer.tiles.size)
+    await s.undo()
+    assert.equal(s.rinsed, true)
+    assert.equal(s.residue, undefined)
+    await s.undo()
+    assert.equal(s.sheets.length, 1)
+    assert.deepEqual(s.residue, stain)
+    assert.deepEqual(s.current.layer.tiles.get(0)!.data, before)
+    assert.equal(s.project.speed, 0)
+    await s.redo()
+    await s.redo()
+    await s.redo()
+    assert.deepEqual(saved(s), doc)
+    await s.undo()
+    mark(s, 40, '#2855b9')
+    s.finish()
+    assert.equal(s.future.length, 0)
+  }))
+
+test('on-demand Undo recovers a pickup-only oil brush from the earlier paint instead of the final rinse', () =>
+  withSheet(async sheet => {
+    const oil = { medium: 'oil', shape: 'flat', size: 32 } as const
+    mark(sheet, 40, '#d03a20', false, oil)
+    sheet.finish()
+    mark(sheet, 40, '#2855b9', false, { ...oil, load: 0, pickupOnly: true })
+    sheet.finish()
+    const load = saved(sheet).oilLoad
+    assert.ok(load)
+    sheet.act({ kind: 'add' })
+    sheet.rinse()
+    const doc = saved(sheet)
+    const reopened = await restore(structuredClone(doc))
+    await reopened.undo()
+    assert.deepEqual(saved(reopened).oilLoad, load)
+    assert.equal(reopened.rinsed, false)
+    await reopened.redo()
+    assert.deepEqual(saved(reopened), doc)
+  }))
+
+test('shared files expose up to 48 edits and edited examples retain their original strokes', () =>
+  withSheet(async sheet => {
+    for (let i = 0; i < 54; i++) sheet.act({ kind: 'change', changes: { opacity: i } })
+    const doc = saved(sheet)
+    const imported = await restore(doc)
+    assert.equal(imported.history.length, 48)
+    await imported.undo()
+    assert.equal(imported.current.opacity, 52)
+    for (let i = 1; i < 48; i++) await imported.undo()
+    assert.equal(imported.current.opacity, 5)
+    assert.equal(imported.history.length, 0)
+    for (let i = 0; i < 48; i++) await imported.redo()
+    assert.deepEqual(saved(imported), doc)
+    const example = await restore({ ...structuredClone(doc), undoStart: doc.log.length })
+    assert.equal(example.history.length, 0)
+    example.act({ kind: 'clear' })
+    const again = await restore(saved(example))
+    assert.equal(again.history.length, 1)
+    await again.undo()
+    await again.undo()
+    assert.deepEqual(again.log, doc.log)
+    assert.throws(() => validate({ ...doc, undoStart: doc.log.length + 1 }))
+  }))
+
 test('a rinsed brush stays clean after saving and reopening, by replay and from the tile cache', () =>
   withSheet(async sheet => {
     mark(sheet, 40, '#d03a20')
@@ -73,6 +161,22 @@ test('a rinsed brush stays clean after saving and reopening, by replay and from 
     const reloaded = await rebuild(tail.studio, next, tail.tail, {})
     assert.deepEqual(reloaded.residue, sheet.residue)
     assert.deepEqual(saved(reloaded), next)
+  }))
+
+test('a moving GPU wash cannot publish old pixels under a newer log', () =>
+  withSheet(async sheet => {
+    mark(sheet, 35, '#227799')
+    sheet.finish()
+    await cache(sheet, serializeProject(sheet.project), 11)
+    mark(sheet, 79, '#5533bb')
+    sheet.finish()
+    sheet.live = { unsynced: true } as Studio['live']
+    assert.equal(await cache(sheet, serializeProject(sheet.project), 11), undefined)
+    sheet.live = undefined
+    const cached = await resume(saved(sheet), 11)
+    assert.equal(cached?.tail.entries.length, 1)
+    assert.equal(await cache(sheet, serializeProject(sheet.project), 11), true)
+    assert.equal((await resume(saved(sheet), 11))?.tail.entries.length, 0)
   }))
 
 test('two small snapshots survive switching, with eviction, deletion and a space limit', () =>

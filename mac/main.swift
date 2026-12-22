@@ -100,7 +100,9 @@ final class CanvasWindow: NSWindow {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScriptMessageHandler, WKNavigationDelegate {
+private let paintingType = UTType(exportedAs: "app.drip.painting.project", conformingTo: .json)
+
+final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScriptMessageHandler, WKNavigationDelegate, NSOpenSavePanelDelegate {
     private var window: CanvasWindow!
     private var web: WKWebView!
     private let testing = CommandLine.arguments.contains("--smoke-test")
@@ -110,10 +112,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
     private var terminations: [Date] = []
     private var pageAlive = true
     private var quitting = false
+    private var pendingProjects: [URL] = []
+    private var readyForImports = false
+    private var sourceName: String?
+
+    // Finder can deliver documents before the window or editor exists.
+    func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        let files = filenames.map { URL(fileURLWithPath: $0) }.filter { $0.pathExtension.lowercased() == "drip" }
+        pendingProjects.append(contentsOf: files)
+        sender.reply(toOpenOrPrint: files.isEmpty ? .failure : .success)
+        window?.makeKeyAndOrderFront(nil)
+        sendProjects()
+    }
+
+    private func sendProjects() {
+        guard readyForImports else { return }
+        for url in pendingProjects {
+            do {
+                let source = try String(contentsOf: url, encoding: .utf8)
+                web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('drip-open',{detail:{source,name}}))",
+                    arguments: ["source": source, "name": url.lastPathComponent], in: nil, in: .page)
+            } catch { NSApp.presentError(error) }
+        }
+        pendingProjects.removeAll()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let config = WKWebViewConfiguration()
         config.userContentController.add(self, name: "save")
+        config.userContentController.add(self, name: "share")
+        config.userContentController.add(self, name: "importsReady")
+        if !pendingProjects.isEmpty {
+            config.userContentController.addUserScript(WKUserScript(
+                source:"window.dripImporting=true", injectionTime:.atDocumentStart, forMainFrameOnly:true))
+        }
         if testing { config.websiteDataStore = .nonPersistent() }
         if checkingResume {
             config.userContentController.addUserScript(WKUserScript(
@@ -212,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
         let file = menu("File")
         item(file,"New Painting…","n","new")
         item(file,"Open Project…","o","open")
-        item(file,"Save Project…","s","save")
+        item(file,"Save Project Copy…","s","save")
         item(file,"Export Image…","e","png")
         file.addItem(.separator())
         file.addItem(withTitle:"Close",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
@@ -237,11 +269,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
         guard let cmd = sender.representedObject as? String else { return }
         if cmd == "open" {
             let panel = NSOpenPanel()
-            panel.allowedContentTypes = [.init(filenameExtension:"drip") ?? .data,.json]
+            panel.allowedContentTypes = [paintingType, .json]
             panel.beginSheetModal(for:window) { result in
-                guard result == .OK, let url=panel.url, let data=try? Data(contentsOf:url) else { return }
-                self.web.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('drip-open',{detail:{source,name}}))",
-                    arguments:["source":String(decoding:data,as:UTF8.self),"name":url.lastPathComponent],in:nil,in:.page)
+                guard result == .OK, let url=panel.url else { return }
+                self.pendingProjects.append(url)
+                self.sendProjects()
             }
             return
         }
@@ -254,15 +286,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
         panel.beginSheetModal(for:window) { res in completionHandler(res == .OK ? panel.urls : nil) }
     }
 
+    func panel(_ sender: Any, validate url: URL) throws {
+        if let name = sourceName, url.lastPathComponent.caseInsensitiveCompare(name) == .orderedSame ||
+            FileManager.default.fileExists(atPath: url.path) {
+            throw NSError(domain: "Drip", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Choose a new filename for this copy.",
+                NSLocalizedRecoverySuggestionErrorKey: "Drip keeps the original project unchanged."
+            ])
+        }
+    }
+
     func userContentController(_ controller:WKUserContentController, didReceive message:WKScriptMessage) {
-        guard message.frameInfo.isMainFrame, isPage(message.frameInfo.request.url),
-            let body=message.body as? [String:String], let name=body["name"], let url=body["data"],
+        guard message.frameInfo.isMainFrame, isPage(message.frameInfo.request.url) else { return }
+        if message.name == "importsReady" {
+            readyForImports = true
+            controller.removeAllUserScripts()
+            sendProjects()
+            return
+        }
+        guard let body=message.body as? [String:String], let name=body["name"], let url=body["data"],
             let comma=url.firstIndex(of:","), let data=Data(base64Encoded:String(url[url.index(after:comma)...])) else {return}
+        if message.name == "share" {
+            guard let image = NSImage(data: data) else { return }
+            let picker = NSSharingServicePicker(items: [image])
+            let anchor = NSRect(x: web.bounds.maxX - 90, y: web.isFlipped ? 48 : web.bounds.maxY - 48,
+                                width: 64, height: 1)
+            picker.show(relativeTo: anchor, of: web, preferredEdge: .minY)
+            return
+        }
         let panel=NSSavePanel()
         panel.nameFieldStringValue=name.replacingOccurrences(of:"/",with:"-")
+        let project = name.lowercased().hasSuffix(".drip")
+        if project {
+            sourceName = body["original"] ?? ""
+            panel.allowedContentTypes = [paintingType]
+            panel.delegate = self
+            panel.prompt = "Save Copy"
+            panel.message = "Choose a new filename for this editable copy. The original stays unchanged."
+        }
         panel.beginSheetModal(for:window) { result in
+            self.sourceName = nil
             guard result == .OK,let location=panel.url else {return}
-            do { try data.write(to:location,options:.atomic) }
+            do { try data.write(to:location,options: project ? .withoutOverwriting : .atomic) }
             catch { NSApp.presentError(error) }
         }
     }
@@ -284,6 +349,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
     // the painting from its autosave.
     func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {
         pageAlive = false
+        readyForImports = false
         guard !testing && !checkingResume && !quitting else { return }
         let now = Date()
         terminations = terminations.filter { now.timeIntervalSince($0) < 60 } + [now]

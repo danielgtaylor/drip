@@ -28,6 +28,7 @@ export interface Live {
   readonly overlay?: HTMLCanvasElement
   readonly dirty: boolean
   readonly blocked: boolean
+  readonly unsynced: boolean
   readonly recovering?: number
 }
 export function attach(studio: Studio, refresh: () => void): () => void

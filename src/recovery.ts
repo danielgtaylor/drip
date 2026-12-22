@@ -1,5 +1,29 @@
 import type { Entry, Flow, Project, Studio } from './studio.ts'
 
+// Only ignore a fault when every identifiable script belongs to another
+// origin (e.g. a browser extension). Unknown or mixed stacks fail closed.
+export function externalScriptError(page: URL, error: unknown, filename = '') {
+  const stack = (error as { stack?: unknown } | null)?.stack
+  const sources = filename ? [filename] : []
+  if (typeof stack === 'string') {
+    for (const line of stack.split('\n')) {
+      // WebKit/Firefox name@URL and Chromium at name (URL) or at URL.
+      // A URL in an error message alone is not a stack frame.
+      const frame = line.trim().match(/^(?:[^@]*@|at (?:.* \()?)?((?:blob:)?[\w-]+:\/\/\S+?):\d+(?::\d+)?\)?$/)
+      if (frame) sources.push(frame[1])
+    }
+  }
+  return sources.length > 0 && sources.every(source => {
+    if (/^(chrome|moz|safari-web|safari)-extension:\/\//.test(source)) return true
+    try {
+      const url = new URL(source)
+      return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin !== page.origin
+    } catch {
+      return false
+    }
+  })
+}
+
 // Completed commands and samples are immutable. Undo can expose a previous
 // tail to the clock again, which can append a flow event or extend its count.
 const sealed = new WeakMap<Entry, { length: number; count?: number; flags: number; text: string }>()

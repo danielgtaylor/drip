@@ -158,7 +158,10 @@ export async function cache(studio: Studio, log: string, cardId: number) {
   // generation inside this write transaction before reusing any tiles.
   const slots: Slot[] | undefined = await request(store.get('slots'))
   const savedGeneration = slots?.find(slot => slot.id === cardId)?.generation
-  if (studio.activeStroke || studio.live?.blocked || serializeProject(studio.project) !== log) return
+  // A new GPU tick or dab can land while the log write or this transaction
+  // waits. The log can match even though the CPU tiles still predate it.
+  if (studio.activeStroke || studio.live?.blocked || studio.live?.unsynced || serializeProject(studio.project) !== log)
+    return
   const previous = savedGeneration && savedGeneration === lastGeneration ? last : undefined
   const generation = Date.now() + '-' + Math.random()
   if (!slots) store.clear()

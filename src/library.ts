@@ -9,9 +9,10 @@ export type Card = {
   saved: number
   preview?: string
   copy?: boolean
+  sourceName?: string
 }
 export type Painting = { card: Card; log: string }
-type Draft = { name: string; log: string; preview?: string }
+type Draft = { name: string; log: string; preview?: string; sourceName?: string }
 type Stores = { cards: IDBObjectStore; logs: IDBObjectStore; settings: IDBObjectStore }
 
 function result<T>(request: IDBRequest<T>) {
@@ -69,6 +70,7 @@ async function insert(stores: Stores, draft: Draft, previous?: Card, copy = fals
     revision: (previous?.revision ?? 0) + 1,
     preview: draft.preview ?? previous?.preview,
     copy: previous?.copy || copy,
+    sourceName: draft.sourceName ?? previous?.sourceName,
   }
   const id = Number(await result(stores.cards.put(card)))
   stores.logs.put(draft.log, id)

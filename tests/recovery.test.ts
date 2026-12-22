@@ -1,10 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { remainingHistory, serializeProject } from '../src/recovery.ts'
+import { externalScriptError, remainingHistory, serializeProject } from '../src/recovery.ts'
 import { defaultBrush, defaultLight, type Brush } from '../src/materials.ts'
 import { N, OIL, offset } from '../src/paint.ts'
 import { Studio, playback, replayWork, restore, validate, type Command, type Project } from '../src/studio.ts'
+
+test('only faults attributable to other scripts can leave autosave running', () => {
+  const page = new URL('https://drip.test/')
+  const app = 'https://drip.test/assets/app.js'
+  const addon = 'safari-web-extension://helper/content.js'
+  assert.equal(externalScriptError(page, {}, addon), true)
+  assert.equal(externalScriptError(page, { stack: 'fn@' + addon + ':10:8' }), true)
+  assert.equal(externalScriptError(page, { stack: 'Error\n    at run (https://other.test/a.js:1:3)' }), true)
+  assert.equal(externalScriptError(page, { stack: 'Error: failed to read https://other.test/a.js:1:3' }), false)
+  assert.equal(externalScriptError(page, { stack: 'at ' + addon + ':1:2\n    at ' + app + ':10:9' }), false)
+  assert.equal(externalScriptError(page, { stack: 'fn@' + app + ':2:3' }, addon), false)
+  assert.equal(externalScriptError(page, { stack: 'fn@' + addon + ':1:8' }, app), false)
+  assert.equal(externalScriptError(page, {}, app), false)
+  assert.equal(externalScriptError(page, { stack: 'fn@file:///studio.html:1:8' }), false)
+  assert.equal(externalScriptError(page, null), false)
+})
 
 const snapshot: Project = {
   version: 1,

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { defaultBrush, defaultLight, type Brush } from '../src/materials.ts'
+import { defaultBrush, defaultLight, pigment, type Brush } from '../src/materials.ts'
 
 // A canvas whose data URL is a digest of the pixels put into it. Count
 // canvases to see whether a swatch was drawn again or came from the cache.
@@ -46,6 +46,18 @@ async function withCanvas(run: () => Promise<void>) {
 
 const oil: Brush = { ...defaultBrush, medium: 'oil', shape: 'flat', metallic: true }
 const low = { ...defaultLight, x: -0.8, y: 0.3, shadow: 80 }
+
+test('the preview shows carried blue on a yellow brush until rinsed', () =>
+  withCanvas(async () => {
+    const { preview } = await import('../src/swatches.ts')
+    for (const brush of [defaultBrush, oil]) {
+      const stroke = (wet: boolean) => preview(brush.shape, '#ffdc12', brush.medium, brush,
+        defaultLight, 'cold', undefined, wet ? pigment('#2855b9') : undefined)
+      const clean = stroke(false)
+      assert.notEqual(stroke(true), clean)
+      assert.equal(stroke(false), clean)
+    }
+  }))
 
 test('a moved lamp re-lights a brush preview exactly as a fresh one', () =>
   withCanvas(async () => {

@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import 'fake-indexeddb/auto'
 import { Library, library } from '../src/library.ts'
-import { activate, currentCard, halt, loadPainting, saveLocal } from '../src/files.ts'
+import { activate, currentCard, halt, importedFrom, loadPainting, saveLocal } from '../src/files.ts'
+import { copyNameError, fileKey, suggestedCopy } from '../src/filenames.ts'
 import type { Studio } from '../src/studio.ts'
 
 function storage() {
@@ -21,6 +22,26 @@ const painting = (name: string) => {
   const project = JSON.parse(draft(name).log)
   return { project, spec: project.spec } as Studio
 }
+
+test('project copies avoid the imported filename and repeated downloads', () => {
+  const used = new Set([fileKey('Café copy 2.drip')])
+  const source = 'Cafe\u0301 COPY.drip'
+  assert.equal(suggestedCopy('Café', source, used), 'Café copy 3')
+  for (const name of ['Café copy', 'café COPY.DRIP', 'café copy 2', '  ', '.drip', 'a/b', 'a:b'])
+    assert.ok(copyNameError(name, source, used), name)
+  assert.equal(copyNameError('Second wash', source, used), undefined)
+})
+
+test('the gallery remembers an import basename outside the portable recording', async () => {
+  const s = painting('Snow')
+  importedFrom(s, 'folder/original.drip')
+  assert.equal(await saveLocal(s, false), true)
+  s.spec.name = 'Mountains'
+  assert.equal(await saveLocal(s, false), true)
+  const copy = await library.read(currentCard(s)!.id)
+  assert.equal(copy?.card.sourceName, 'original.drip')
+  assert.equal(copy?.log, draft('Mountains').log)
+})
 
 test('simultaneous imports keep old recovery, small and overflow saves exactly once', async () => {
   const small = draft('Earlier').log

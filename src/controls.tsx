@@ -84,7 +84,7 @@ export function Range({
   const box = useRef<HTMLDivElement>(null)
   const field = useRef<HTMLInputElement>(null)
   const returnFocus = useRef(false)
-  const drag = useRef<{ id: number; start: number; bounds: DOMRect; moved: boolean }>()
+  const drag = useRef<{ id: number; start: number; touchY?: number; bounds: DOMRect; moved: boolean }>()
   const [editing, edit] = useState(false)
   const [tap, preview] = useState<{ x: number; n: number }>()
   const shown = tap?.n ?? value
@@ -163,13 +163,26 @@ export function Range({
     }
     if (tap) preview(undefined)
     e.currentTarget.setPointerCapture(e.pointerId)
-    drag.current = { id: e.pointerId, start: e.clientX, bounds: e.currentTarget.getBoundingClientRect(), moved: false }
+    drag.current = {
+      id: e.pointerId, start: e.clientX, touchY: e.pointerType === 'touch' ? e.clientY : undefined,
+      bounds: e.currentTarget.getBoundingClientRect(), moved: false,
+    }
   }
   function scrub(e: JSX.TargetedPointerEvent<HTMLDivElement>) {
     const d = drag.current
     if (!d || d.id !== e.pointerId) return
+    const dx = Math.abs(e.clientX - d.start)
+    if (!d.moved && d.touchY !== undefined) {
+      // Let vertical swipes scroll the drawer, even before the browser
+      // cancels this pointer. A tap still sets the value on release.
+      const dy = Math.abs(e.clientY - d.touchY)
+      if (dy >= 8 && dy > dx) {
+        drag.current = undefined
+        return
+      }
+      d.moved = dx >= 8
+    } else if (dx > 2) d.moved = true
     const n = position(e.clientX, d.bounds)
-    if (Math.abs(e.clientX - d.start) > 2) d.moved = true
     if (d.moved) {
       preview(undefined)
       if (n !== value) set(n)
@@ -294,6 +307,7 @@ export type Popup =
   | 'color'
   | 'split'
   | 'export'
+  | 'share'
   | 'reference'
   | 'replay'
   | 'help'

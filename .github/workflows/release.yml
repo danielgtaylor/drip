@@ -29,6 +29,7 @@ jobs:
         run: |
           npm run mac
           codesign --verify --deep --strict build/Drip.app
+          build/Drip.app/Contents/MacOS/Drip --smoke-test
           ditto -c -k --norsrc --noextattr --keepParent build/Drip.app Drip-macOS.zip
           shasum -a 256 Drip-macOS.zip > Drip-macOS.zip.sha256
       - name: Publish the Mac download

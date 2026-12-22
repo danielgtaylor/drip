@@ -1,6 +1,6 @@
 import { Component, render } from 'preact'
 import type { ComponentChildren } from 'preact'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks'
 import {
   ArrowDownToLine,
   ArrowLeftRight,
@@ -21,6 +21,7 @@ import {
   Hand,
   Image,
   Images,
+  LampDesk,
   Layers3,
   Maximize,
   Minus,
@@ -30,6 +31,7 @@ import {
   Plus,
   Redo2,
   Save,
+  Share,
   Shield,
   SlidersHorizontal,
   Sparkles,
@@ -52,13 +54,17 @@ import {
   paints,
   papers,
 } from './materials.ts'
-import type { Brush, Environment, Medium, Paper, Point, Shape, Tool, Water } from './materials.ts'
+import type { Brush, Environment, Light, Medium, Paper, Point, Shape, Tool, Water } from './materials.ts'
 import { exportImage, printScales, type Format } from './print.ts'
 import { accelerate } from './gpu/replay.js'
 import { attach, warm } from './gpu/index.js'
 import { Studio, restore } from './studio.ts'
+import { externalScriptError } from './recovery.ts'
+import { useOfflineStatus } from './offline.ts'
 import type { Command, Spec } from './studio.ts'
-import { activate, checkResume, currentCard, download, flushing, halt, loadPainting, openLocal, saveLocal } from './files.ts'
+import { activate, checkResume, currentCard, download, flushing, halt, importedFrom, loadPainting, openLocal, saveLocal,
+  shareImage, supportsSharing } from './files.ts'
+import { saveCopy } from './projectCopy.tsx'
 import { library, type Painting } from './library.ts'
 import { Gallery } from './Gallery.tsx'
 import {
@@ -81,7 +87,7 @@ import { exampleFile, exampleFor, examples, type Example } from './examples.ts'
 import { Timelapse } from './Timelapse.tsx'
 import { fit, Surface } from './Surface.tsx'
 import type { Reference } from './Surface.tsx'
-import { FingerRange, penOnlySetting, pressureSettings, savePenOnly, savePressure } from './pressure.ts'
+import { FingerRange, offeredPenOnly, penOnlySetting, pressureSettings, rememberPenOffer, savePenOnly, savePressure } from './pressure.ts'
 import { PressurePanel } from './PressurePanel.tsx'
 import { tiltDegrees, tiltHandle } from './tilt.ts'
 
@@ -126,10 +132,11 @@ const titles: Partial<Record<Popup, string>> = {
   replay: 'Timelapse',
   help: 'Studio guide',
   export: 'Export',
+  share: 'Share painting',
   examples: 'Examples',
 }
 // Dialogs that cover the studio. Undo and Redo wait until they close.
-const modals: Popup[] = ['new', 'replace', 'gallery', 'replay', 'help', 'rename']
+const modals: Popup[] = ['new', 'replace', 'gallery', 'replay', 'help', 'rename', 'share']
 const typing = (el: Element | null) => !!el?.matches('input:not([type=range]),select,textarea')
 // Set once the first stroke in this browser lifts.
 const paintedKey = 'drip.painted.v1'
@@ -146,7 +153,7 @@ type Off = '' | 'storage' | 'fault'
 type Destination = File | Spec | number
 const offText: Partial<Record<Off, string>> = {
   storage: 'Can’t reach saved paintings. Save a project copy before closing Drip.',
-  fault: 'Something went wrong, so autosave stopped with your last autosave intact. Save project, then reload.',
+  fault: 'Something went wrong, so autosave stopped with your last autosave intact. Save a copy, then reload.',
 }
 // After an error the studio didn't expect, the painting may be half
 // changed, so it is never autosaved again in this session.
@@ -174,8 +181,7 @@ class Boundary extends Component<{ children: ComponentChildren }, { failed?: boo
     if (!this.state.failed) return this.props.children
     const copy = async () => {
       try {
-        const blob = new Blob([JSON.stringify(shown!.project)], { type: 'application/json' })
-        await download(blob, shown!.spec.name + '.drip')
+        await saveCopy(JSON.stringify(shown!.project), shown!.spec.name, importedFrom(shown!))
       } catch {
         this.setState({ copy: 'Couldn’t save a copy of this painting.' })
       }
@@ -210,8 +216,30 @@ function useWindowEvent<E extends Event>(type: string, handler: (e: E) => void, 
   }, [type, capture])
 }
 
+// The tip preview simulates a stroke and encodes a PNG. Scrubbing a slider
+// changes the actual brush immediately, but only the last preview per frame
+// can be seen. Keep that work out of the pointer handler.
+function BrushPreview({ draw, className, alt = '' }: { draw: () => string; className: string; alt?: string }) {
+  const [src, setSrc] = useState(draw)
+  const latest = useRef(draw)
+  const frame = useRef<number>()
+  useLayoutEffect(() => {
+    if (draw === latest.current) return
+    latest.current = draw
+    frame.current ??= requestAnimationFrame(() => {
+      frame.current = undefined
+      setSrc(latest.current())
+    })
+  }, [draw])
+  useLayoutEffect(() => () => {
+    if (frame.current !== undefined) cancelAnimationFrame(frame.current)
+  }, [])
+  return <img src={src} class={className} alt={alt} />
+}
+
 function App({ warning, autosave }: { warning: string; autosave: Off }) {
   const [studio, setStudio] = useState(() => shown!)
+  const offline = useOfflineStatus()
   // Before anything else can throw.
   shown = studio
   const [brush, setBrush] = useState(defaultBrush)
@@ -222,11 +250,12 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
   const speed = studio.speed
   const [open, panel] = useState<Open>()
   // A failure or a risk to saved work stays until dismissed or replaced.
-  const [notice, setNotice] = useState({ text: warning, sticky: true })
+  const [notice, setNotice] = useState<{ text: string; sticky: boolean; tool?: boolean }>({ text: warning, sticky: true })
   const message = (text: string, sticky = false) => setNotice({ text, sticky })
   const [off, setOff] = useState(autosave)
   const [unsaved, setUnsaved] = useState(false)
   const [opening, setOpening] = useState<Destination>()
+  const [imports, setImports] = useState<File[]>([])
   const opener = useRef<AbortController>()
   const [task, wait] = useState('')
   const [rebuilding, setRebuilding] = useState('')
@@ -234,14 +263,22 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
   const busy = task || rebuilding || (recovery === undefined ? '' : 'Restoring paint · ' + recovery + '%')
   const [density, setDensity] = useState('1')
   const [format, setFormat] = useState<Format>('png')
+  const [prepared, setPrepared] = useState<{ file: File; retry: boolean }>()
   const [reference, setReference] = useState<Reference>()
   const [compact, setCompact] = useState(false)
   const [pickMode, setPickMode] = useState<'paint' | 'appearance'>('paint')
   const [penOnly, requirePen] = useState(penOnlySetting)
+  const [offerPen, setOfferPen] = useState(false)
+  const offered = useRef(false)
+  const choosePen = (on: boolean) => {
+    offered.current = true
+    setOfferPen(false)
+    requirePen(on)
+    savePenOnly(on)
+  }
   const [pressure, setPressure] = useState(pressureSettings)
   const [fingerRange] = useState(() => new FingerRange())
   useEffect(() => savePressure(pressure), [pressure])
-  useEffect(() => savePenOnly(penOnly), [penOnly])
   const [, bump] = useState(0)
   const [rate, setRate] = useState<number>()
   const [wet, isWet] = useState(studio.wet)
@@ -274,12 +311,19 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
   const menu = (id: Popup) => panel({ id, anchor: file.current!.getBoundingClientRect() })
   const close = () => {
     panel(undefined)
+    setPrepared(undefined)
     setOpening(undefined)
   }
   const update = () => {
     untouchedExample.current = false
     bump((n) => n + 1)
     changed.current = true
+  }
+  // Trying the lamp, tilt and water settings is part of exploring a study.
+  // Its first edit saves the chosen settings along with the marks.
+  const adjustScene = () => {
+    if (untouchedExample.current) bump(n => n + 1)
+    else update()
   }
   // An unpainted sheet invites the first stroke, including the starter
   // landscape, which is imported paint with an empty log. Any touch on the
@@ -296,6 +340,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
   const wakeCanvas = useRef<() => void>()
   const greet = (e: PointerEvent) => {
     if (!(e.target as Element).closest('.surface')) return
+    if (offerPen && !notice.text) setOfferPen(false)
     // The first dab goes straight to the engine, without a UI render.
     wakeCanvas.current?.()
     greeted.current = true
@@ -304,12 +349,19 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
     if (welcome.current) welcome.current.hidden = true
     if (tip.current) tip.current.hidden = true
   }
-  const lifted = (committed: boolean) => {
+  const lifted = (committed: boolean, pen?: boolean) => {
     if (!committed) {
       bump(n => n + 1)
       return
     }
     update()
+    if (pen && !penOnly && !offered.current) {
+      offered.current = true
+      if (!offeredPenOnly()) {
+        rememberPenOffer()
+        setOfferPen(true)
+      }
+    }
     if (painted.current) return
     painted.current = true
     try {
@@ -321,11 +373,22 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
       try { void navigator.storage?.persist?.().catch(() => {}) } catch {}
     }
   }
+  const rinse = (notify = false) => {
+    if (drawing.current) return
+    // A pending GPU lift can still deliver pigment. Otherwise a clean
+    // brush has nothing to save, especially on a new sheet or an example.
+    if (!studio.residue && !studio.oilLoad && !studio.live?.blocked) {
+      if (notify) message('Brush is already clean')
+      return
+    }
+    studio.input.rinse()
+    update()
+    if (notify) message('Brush rinsed')
+  }
   const change = (part: Partial<Brush>) => {
     if (pickupOnly(brush) && (part.load || (part.shape && !hasBristles(part.shape)))) {
       // Refill the tip as one action. Returning to zero starts empty.
-      studio.input.rinse()
-      update()
+      rinse()
     }
     setBrush((b) => {
       const next = { ...b, ...part }
@@ -333,15 +396,13 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
       return next
     })
   }
-  const rinse = () => {
-    if (drawing.current) return
-    studio.input.rinse()
-    update()
-    message('Brush rinsed')
-  }
   const water = (part: Partial<Water>) => {
     studio.water = { ...studio.water, ...part }
-    update()
+    adjustScene()
+  }
+  const lighting = (part: Partial<Light>) => {
+    studio.setLight({ ...studio.light, ...part })
+    adjustScene()
   }
   const showWater = (visible: boolean) => {
     studio.input.showWater(visible)
@@ -560,24 +621,32 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
     failedSave.current = false
     setUnsaved(false)
   }, [studio])
-  useEffect(() => {
+  // Install pagehide and the Mac quit hook in the same commit as the new
+  // canvas. A quit immediately after a Finder import must save that copy.
+  useLayoutEffect(() => {
     let lastSnapshot = performance.now(), lastSave = lastSnapshot, unsnapped = false, cancelled = false
     async function save(event?: Event) {
       if (off || faulted || shown !== studio || untouchedExample.current) return
       if (flowed.current && (event || performance.now() - lastSave >= 3800)) changed.current = true
-      if (!changed.current && !(unsnapped && event) && !(event && studio.live?.blocked)) return
+      // Keep the portable log current throughout a wash. Reading pixels back
+      // from a moving sheet can stall the next pen contact, so checkpoint it
+      // less often. Still checkpoint on settling, pausing, hiding or quitting.
+      const settled = !studio.wet || !!studio.future.length || !speed
+      if (!changed.current && !(unsnapped && (event || settled)) && !(event && studio.live?.blocked)) return
       lastSave = performance.now()
       flowed.current = false
-      const snapshot = !drawing.current && (Boolean(event) || !studio.wet || !!studio.future.length ||
-        !speed || lastSave - lastSnapshot >= 10000)
+      const snapshot = !drawing.current && (Boolean(event) || settled || lastSave - lastSnapshot >= 60_000)
       if (snapshot) lastSnapshot = lastSave
       unsnapped = !snapshot
       changed.current = !!studio.live?.blocked && !snapshot
-      const writing = persist(snapshot && !studio.live)
-      if (snapshot && studio.live) {
-        await studio.live.sync()
-        if (!cancelled && !drawing.current && shown === studio && await writing) await persist(true)
-      }
+      const live = studio.live
+      if (snapshot && live && (live.unsynced || live.blocked)) {
+        // Commit the log first. A readback can take long enough for the
+        // user to switch paintings, close the tab or start another stroke.
+        if (!await persist(false) || cancelled || shown !== studio || drawing.current) return
+        await live.sync()
+        if (!cancelled && !drawing.current && shown === studio) await persist(true)
+      } else await persist(snapshot)
     }
     const id = window.setInterval(() => {
       if (!drawing.current && !pendingSave.current) save()
@@ -625,7 +694,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
   }, [studio.spec.name])
   useEffect(() => {
     if (!notice.text || notice.sticky) return
-    const t = window.setTimeout(() => message(''), 3200)
+    const t = window.setTimeout(() => message(''), notice.tool ? 1300 : 3200)
     return () => clearTimeout(t)
   }, [notice])
   // Space holds the hand tool, unless Tab has moved to a button since the
@@ -654,7 +723,8 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
       // Hold the repeats too, or a button clicked earlier presses itself.
       if (!e.repeat) setSpace(true)
     } else if (key === '[' || key === ']') {
-      const step = tool === 'mask' || (tool === 'paint' && brush.shape === 'rigger') ? 1 : 4
+      const step = tool === 'mask' || (tool === 'paint' && brush.shape === 'rigger')
+        ? 1 : Math.max(1, Math.round(brush.size / 12))
       size(brush.size + (key === '[' ? -step : step))
     }
     else if (
@@ -671,7 +741,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
     else if (key === '=' || key === '+') zoom(1.25)
     else if (key === '-') zoom(0.8)
     else if (key === '?') menu('help')
-    else if (key === 'r' && !mod && !e.repeat && (brush.dirty || pickupOnly(brush))) rinse()
+    else if (key === 'r' && !mod && !e.repeat && (brush.dirty || pickupOnly(brush))) rinse(true)
     else if (key === 'v' && !mod && !e.repeat) showWater(!studio.wetMap)
     else if (!mod && tools.some((t) => t[3].toLowerCase() === key))
       selected(tools.find((t) => t[3].toLowerCase() === key)![0])
@@ -736,9 +806,8 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
     }
   }
   function load(e: Event) {
-    if (busy || drawing.current) return
     const { source, name } = (e as CustomEvent<{ source: string; name: string }>).detail
-    confirmOpen(new File([source], name))
+    setImports(queue => [...queue, new File([source], name)])
   }
   // Left to the browser, a dropped file replaces the studio page.
   function over(e: DragEvent) {
@@ -753,6 +822,14 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
   }
   useWindowEvent('drip-command', native)
   useWindowEvent('drip-open', load)
+  useEffect(() => { window.webkit?.messageHandlers?.importsReady?.postMessage('ready') }, [])
+  // Do not drop Finder requests during startup, a pen stroke, or a slow
+  // restore. Each import goes through the normal save-before-switch path.
+  useEffect(() => {
+    if (!imports.length || busy || drawing.current || opener.current || (open && modals.includes(open.id))) return
+    setImports(queue => queue.slice(1))
+    confirmOpen(imports[0])
+  })
   useWindowEvent('dragover', over)
   useWindowEvent('drop', drop)
   function confirmOpen(file: File) {
@@ -789,10 +866,10 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
     }
   }
   async function saveProject(stay = false) {
-    const file = studio.spec.name + '.drip'
     try {
       await studio.live?.ready()
-      await download(new Blob([JSON.stringify(studio.project)], { type: 'application/json' }), file)
+      const file = await saveCopy(JSON.stringify(studio.project), studio.spec.name, importedFrom(studio))
+      if (!file) return
       if (!stay) close()
       if (!window.webkit?.messageHandlers?.save) message('Downloaded ' + file)
     } catch {
@@ -831,7 +908,9 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
         if (!saved) throw Error('Painting removed')
         next = await openLocal(saved, options)
       } else if (to instanceof File) {
-        next = await restore(JSON.parse(await to.text()), options)
+        const project = JSON.parse(await to.text())
+        if (exampleFor(to)) project.undoStart = project.log.length
+        next = await restore(project, options)
       } else {
         next = new Studio(to)
       }
@@ -843,6 +922,10 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
       // Built-in studies can animate and be explored freely. Make a
       // gallery copy on the first edit. Imported documents save on open.
       const study = to instanceof File ? exampleFor(to) : undefined
+      if (to instanceof File && !study) {
+        importedFrom(next, to.name)
+        message('Opened a copy. The original file stays unchanged.')
+      }
       setExample(study)
       untouchedExample.current = !!study
       tried.current = undefined
@@ -863,7 +946,15 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
     opener.current = undefined
     wait('')
   }
-  async function exportPainting() {
+  async function share(file: File, retry = false) {
+    const result = await shareImage(file)
+    if (result === 'done') close()
+    else {
+      setPrepared({ file, retry: result === 'tap' && !retry })
+      menu('share')
+    }
+  }
+  async function exportPainting(sharing = false) {
     close()
     wait('Preparing image…')
     advance.current = false
@@ -871,7 +962,9 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
       const file = await exportImage(studio, printScale, format, (p) => {
         wait(p < 1 ? 'Rendering image · ' + Math.floor(p * 100) + '%' : 'Finishing image…')
       })
-      await download(file, studio.spec.name + '.' + format)
+      const filename = studio.spec.name + '.' + format
+      if (sharing) await share(new File([file], filename, { type: file.type }))
+      else await download(file, filename)
     } catch (error) {
       console.warn(error)
       message('Couldn’t export at this size. Try a smaller image or PNG.', true)
@@ -918,20 +1011,18 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
     if (!hasTip) return { ...brush, shape: 'round', power: brush.strength }
     return tool === 'smudge' ? { ...brush, shape: smudgeTip } : brush
   }, [hasTip, brush, tool, smudgeTip])
-  const strokePreview = (shape: Shape) => {
+  const masked = studio.current.layer.masked
+  const { light, paper, oilLoad } = studio
+  const stain = tool === 'paint' && !pickup ? studio.carryColor(brush) : undefined
+  const strokePreview = useCallback((shape = brush.shape) => {
     if (!pickupOnly(brush) || !hasBristles(shape))
       return preview(shape, brush.color, brush.medium, brush.load ? brush : { ...brush, load: defaultBrush.load },
-        studio.light, studio.paper)
-    if (studio.oilLoad)
-      return preview(shape, brush.color, brush.medium, { ...brush, pickupOnly: true },
-        studio.light, studio.paper, studio.oilLoad)
+        light, paper, undefined, stain)
+    if (oilLoad)
+      return preview(shape, brush.color, brush.medium, { ...brush, pickupOnly: true }, light, paper, oilLoad)
     // A neutral shape sample for an empty tip, with no palette or split tint.
-    return preview(shape, '#8d929a', 'oil', { ...brush, load: 54, split: undefined, metallic: false },
-      studio.light, studio.paper)
-  }
-  // The lamp panel hides the inspector in every layout. Moving the lamp
-  // needn't re-light a preview nobody can see.
-  const tipPreview = tool === 'paint' && open?.id !== 'light' ? strokePreview(activeBrush.shape) : undefined
+    return preview(shape, '#8d929a', 'oil', { ...brush, load: 54, split: undefined, metallic: false }, light, paper)
+  }, [brush, light, paper, oilLoad, stain])
   const availableOil =
     oil && studio.current.visible && canSetOil(studio.current.layer)
   const setLayerOil = () => {
@@ -970,7 +1061,11 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
       active={space ? id === 'pan' : tool === id}
       className={'tool-' + id}
       shortcut={key}
-      onClick={() => selected(id)}
+      onClick={() => {
+        selected(id)
+        if ((!notice.sticky || !notice.text) && document.querySelector('.inspector-trigger')?.getClientRects().length)
+          setNotice({ text: oil && id === 'dry' ? 'Set oil' : label, sticky: false, tool: true })
+      }}
     />
   )
   const header = (
@@ -1039,7 +1134,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
           value={brush.medium}
           set={(medium) => selected(tool === 'smudge' ? 'smudge' : 'paint', medium)}
         />
-        {studio.current.layer.masked && (
+        {masked && (
           <button class="secondary peel" onClick={() => act({kind: 'peel'})}>Peel mask</button>
         )}
         {tool === 'sample' ? (
@@ -1061,11 +1156,10 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
             <div class="brush-select">
               {hasTip ? (
                 <Btn label={'Brush · ' + brushes[activeBrush.shape]} onClick={show('brush')}>
-                  {tool === 'paint' && (
-                    <img
-                      alt=""
-                      class={brushes[activeBrush.shape].length > 7 ? 'compact-preview' : ''}
-                      src={tipPreview}
+                  {tool === 'paint' && open?.id !== 'light' && (
+                    <BrushPreview
+                      className={brushes[activeBrush.shape].length > 7 ? 'compact-preview' : ''}
+                      draw={strokePreview}
                     />
                   )}
                   <span>{brushes[activeBrush.shape]}</span>
@@ -1084,6 +1178,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
             {oil && tool === 'paint' && <OilRack brush={brush} change={change} />}
             <Range
               label="Size"
+              cubic
               defaultValue={tool === 'paint' && brush.shape === 'rigger' ? 7 : toolSizes[tool]}
               value={brush.size}
               unit="px"
@@ -1257,7 +1352,10 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
                   aria-label={label}
                   title={label}
                   aria-pressed={c === brush.color}
-                  onClick={() => choose(c)}
+                  onClick={() => {
+                    choose(c)
+                    setCompact(false)
+                  }}
                   style={{ '--pigment': c }}
                 >
                   <img src={dab(c)} alt="" />
@@ -1285,7 +1383,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
             </Btn>
           )}
         </div>
-        {brush.metallic && !pickup && <p class="hint">Move the lamp under Light to see the metal shine.</p>}
+        {brush.metallic && !pickup && <p class="hint">Move the lamp in Light to see it shine.</p>}
       </div>
       <Btn label="Layers" className="card layers-trigger" icon={Layers3} size={20} onClick={show('layers')}>
         Layers <span>{studio.sheets.length}</span>
@@ -1323,7 +1421,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
         <Chevron />
       </Btn>
       <div class="rule" />
-      <Btn label="Lighting" icon={Sun} size={20} onClick={show('light')}>
+      <Btn label="Lighting" icon={LampDesk} size={20} onClick={show('light')}>
         <span>Light</span>
         <Chevron />
       </Btn>
@@ -1347,7 +1445,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
               My paintings
             </Item>
             <Item icon={Save} onClick={() => saveProject()} shortcut="⌘S">
-              Save project
+              Save project copy…
             </Item>
             <hr />
             <Item icon={Trash2} onClick={() => done({ kind: 'clear' })}>
@@ -1362,6 +1460,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
             </Item>
             <small class="file-meta">
               {width} × {height} px · 300 dpi
+              {offline && <><br />{offline}</>}
             </small>
           </>
         )
@@ -1374,7 +1473,13 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
           />
         )
       case 'gallery':
-        return <Gallery current={currentCard(studio)?.id} open={id => switchPainting(id)} />
+        return <Gallery current={currentCard(studio)} open={card => {
+          // Replaying the sheet already on screen would discard its Undo
+          // history and zoom. A newer revision in another tab can still open.
+          const active = currentCard(studio)
+          if (active?.id === card.id && active.revision >= card.revision) close()
+          else switchPainting(card.id)
+        }} />
       case 'replace':
         return (
           <div class="new-form">
@@ -1445,11 +1550,11 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
       case 'tuning':
         return (
           <>
-            <Switch label="Draw with pen only" value={penOnly} set={requirePen} />
+            <Switch label="Draw with pen only" value={penOnly} set={choosePen} />
             {penOnly && <p class="hint">Use fingers to pan and zoom.</p>}
             {oil && tool === 'paint' && (
               <>
-                <img class="oil-preview" alt="Stroke preview" src={strokePreview(brush.shape)} />
+                <BrushPreview className="oil-preview" alt="Stroke preview" draw={strokePreview} />
                 <OilSettings brush={brush} change={change} />
               </>
             )}
@@ -1460,12 +1565,11 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
                     label="Dirty brush"
                     value={brush.dirty}
                     set={(dirty) => {
-                      studio.input.rinse()
-                      update()
+                      rinse()
                       change({ dirty })
                     }}
                   />
-                  <p class="hint">Carry wet color into the next stroke.</p>
+                  <p class="hint">Carry wet color into the next stroke, even after changing colors. Rinse for a clean start.</p>
                 </div>
               )}
               {!oil && (
@@ -1507,10 +1611,10 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
       case 'split':
         return (
           <>
-            <img
-              class="oil-preview"
+            <BrushPreview
+              className="oil-preview"
               alt="Split paint preview"
-              src={strokePreview(brush.shape)}
+              draw={strokePreview}
             />
             <ColorChooser split color={brush.split ?? secondary.current} set={split} />
             <Range
@@ -1579,7 +1683,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
               value={tilt}
               set={(v) => {
                 studio.tilt = v
-                update()
+                adjustScene()
               }}
             />
             <Switch label="Drips" value={studio.water.drips} set={(drips) => water({ drips })} />
@@ -1612,9 +1716,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
                   onClick={() => {
                     if (n && wet) studio.dropFuture()
                     studio.speed = n
-                    // Pausing an animated example to study it isn't an edit.
-                    if (untouchedExample.current) bump(v => v + 1)
-                    else update()
+                    adjustScene()
                   }}
                 >
                   {n ? n + '×' : <Icon i={CirclePause} size={18} />}
@@ -1671,19 +1773,13 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
               light
               label="Light direction"
               value={studio.light}
-              set={(v) => {
-                studio.setLight({ ...studio.light, ...v })
-                update()
-              }}
+              set={lighting}
             />
             <Range
               label="Paint depth"
               defaultValue={defaultLight.depth!}
               value={studio.light.depth}
-              set={(depth) => {
-                studio.setLight({ ...studio.light, depth })
-                update()
-              }}
+              set={(depth) => lighting({ depth })}
             />
             <Range
               label="Light height"
@@ -1696,52 +1792,36 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
                 const { x, y } = studio.light
                 const angle = x || y ? Math.atan2(y, x) : -Math.PI * 0.75
                 const radius = 1 - altitude / 90
-                studio.setLight({ ...studio.light, x: Math.cos(angle) * radius, y: Math.sin(angle) * radius })
-                update()
+                lighting({ x: Math.cos(angle) * radius, y: Math.sin(angle) * radius })
               }}
             />
             <Range
               label="Shadows"
               defaultValue={defaultLight.shadow}
               value={studio.light.shadow}
-              set={(shadow) => {
-                studio.setLight({ ...studio.light, shadow })
-                update()
-              }}
+              set={(shadow) => lighting({ shadow })}
             />
             <Range
               label="Reflection"
               defaultValue={defaultLight.reflection}
               value={studio.light.reflection}
-              set={(reflection) => {
-                studio.setLight({ ...studio.light, reflection })
-                update()
-              }}
+              set={(reflection) => lighting({ reflection })}
             />
             <Range
               label="Metal polish"
               defaultValue={defaultLight.polish!}
               value={studio.light.polish}
-              set={(polish) => {
-                studio.setLight({ ...studio.light, polish })
-                update()
-              }}
+              set={(polish) => lighting({ polish })}
             />
             <Choice<Environment>
               label="Reflected scene"
               options={Object.entries(environments) as [Environment, string][]}
               value={studio.light.environment ?? 'studio'}
-              set={(environment) => {
-                studio.setLight({ ...studio.light, environment })
-                update()
-              }}
+              set={(environment) => lighting({ environment })}
             />
             <button
               class="secondary"
-              onClick={() => {
-                studio.setLight({ ...defaultLight })
-                update()
-              }}
+              onClick={() => lighting(defaultLight)}
             >
               Reset lighting
             </button>
@@ -1762,13 +1842,28 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
               set={setDensity}
               options={scales.map(n => [String(n), n + '×'])}
             />
-            <Item icon={FileImage} onClick={exportPainting}>
+            <Item icon={FileImage} onClick={() => exportPainting()}>
               <span>
                 Export {format === 'jpg' ? 'JPEG' : 'PNG'}
                 <small>{width * printScale} × {height * printScale} px · 300 dpi</small>
               </span>
             </Item>
+            {supportsSharing(format) && (
+              <Item icon={Share} onClick={() => exportPainting(true)}>Share image…</Item>
+            )}
           </>
+        )
+      case 'share':
+        return prepared && (
+          <div class="new-form">
+            <p class="hint">{prepared.retry ? 'Your image is ready to share.' : 'Sharing is unavailable. You can still save the rendered image.'}</p>
+            {prepared.retry && <button class="primary" onClick={() => share(prepared.file, true)}>
+              <Icon i={Share} size={17} /> Share image
+            </button>}
+            <button class="secondary" onClick={() => {
+              download(prepared.file, prepared.file.name).then(close, () => message('Couldn’t download this image.', true))
+            }}>Download image</button>
+          </div>
         )
       case 'reference':
         return (
@@ -1826,7 +1921,8 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
               <h3>Getting started</h3>
               <p>
                 Open the title menu to start a <b>New painting</b> or return to <b>My paintings</b> on this device.
-                If two tabs edit the same painting, Drip keeps both copies. Use <b>Save project</b> for a backup.
+                Try <b>Examples</b> to explore a moving wash or light up metallic oil.{' '}
+                If two tabs edit the same painting, Drip keeps both copies. Use <b>Save project copy</b> for a backup.
               </p>
               <p>
                 Click or drag a slider to adjust it. Double-click or double-tap the number to type a value,
@@ -1948,7 +2044,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
           <div class="card other-tools">
             {otherTools.map(toolButton)}
             <Btn label="Rinse brush" className="rinse" icon={GlassWater} size={18} shortcut="R"
-              disabled={!brush.dirty && !pickupOnly(brush)} onClick={rinse}>
+              disabled={!brush.dirty && !pickupOnly(brush)} onClick={() => rinse(true)}>
               Rinse
             </Btn>
           </div>
@@ -1966,6 +2062,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
               <div class="start-options">
                 <b>Drag to paint here</b>
                 <button class="link" onClick={() => switchPainting(blankPaper())}>Start with blank paper</button>
+                <button class="link" onClick={() => menu('examples')}>Examples</button>
               </div>
             ) : (
               <>
@@ -1982,16 +2079,23 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
         )}
         <div hidden class="cursor size-ring" ref={ring} />
         <Btn label="Studio guide" icon={CircleHelp} size={20} className="help" onClick={show('help')} />
-        <Btn
-          label="Paint controls"
-          className="card inspector-trigger"
-          expanded={compact}
-          icon={SlidersHorizontal}
-          onClick={() => setCompact(!compact)}
-        >
-          <span>Brush</span>
-          <img src={dab(brush.color)} alt="" />
-        </Btn>
+        <div class="mobile-actions">
+          {masked && (
+            <Btn label="Peel mask" className="card quick-peel" onClick={() => act({ kind: 'peel' })}>
+              Peel<span> mask</span>
+            </Btn>
+          )}
+          <Btn
+            label="Paint controls"
+            className="card inspector-trigger"
+            expanded={compact}
+            icon={SlidersHorizontal}
+            onClick={() => setCompact(!compact)}
+          >
+            <span>Brush</span>
+            <img src={dab(brush.color)} alt="" />
+          </Btn>
+        </div>
         {open && (
           <Panel
             key={open.id}
@@ -2005,8 +2109,15 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
           </Panel>
         )}
         <div class="announce" role="status">{notice.text}</div>
+        {offerPen && !notice.text && !off && !unsaved && !busy && !open && !compact && (
+          <div class="notice pen-offer" role="group" aria-label="Pen detected">
+            <div aria-live="polite"><b>Draw with pen only?</b><br />Use fingers for pan and zoom.</div>
+            <button onClick={() => choosePen(false)}>Keep both</button>
+            <button onClick={() => choosePen(true)}>Pen only</button>
+          </div>
+        )}
         {notice.text && (
-          <div class={'notice' + (notice.sticky ? ' sticky' : '')}>
+          <div class={'notice' + (notice.sticky ? ' sticky' : '') + (notice.tool ? ' tool-name' : '')}>
             {notice.text}
             {notice.sticky && <Btn label="Dismiss" icon={X} size={16} onClick={() => message('')} />}
           </div>
@@ -2015,7 +2126,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
           <div role="status" class="notice autosave-off">
             <span>{offText[off] ?? 'Couldn’t autosave. Save a project copy before closing.'}</span>
             {off === 'storage' && <button disabled={retrying} onClick={retryStorage}>{retrying ? 'Trying…' : 'Retry'}</button>}
-            <button onClick={() => saveProject()}>Save project</button>
+            <button onClick={() => saveProject()}>Save a copy</button>
           </div>
         )}
         {busy && (
@@ -2064,8 +2175,13 @@ function launch() {
   const root = document.getElementById('app')!
   // An error from a handler or a promise nobody awaited. Events with no
   // error object, such as a ResizeObserver loop, are harmless.
-  addEventListener('error', (e) => e.error && fault(e.error))
-  addEventListener('unhandledrejection', (e) => fault(e.reason))
+  const page = new URL(document.baseURI)
+  addEventListener('error', (e) => {
+    if (e.error && !externalScriptError(page, e.error, e.filename)) fault(e.error)
+  })
+  addEventListener('unhandledrejection', (e) => {
+    if (!externalScriptError(page, e.reason)) fault(e.reason)
+  })
   let saved: Painting | undefined
   let off: Off = ''
   const controller = new AbortController()
@@ -2133,6 +2249,8 @@ function launch() {
     })
     .then(found => {
       controller.signal.throwIfAborted()
+      // Finder is waiting to open a file. Skip replay of the last painting.
+      if (window.dripImporting) return new Studio(blankPaper())
       saved = found
       show()
       return openLocal(saved, options)
@@ -2143,7 +2261,7 @@ function launch() {
     .catch(error => {
       if (controller.signal.aborted) return
       console.error(error)
-      blank(true)
+      blank(!!saved)
     })
 }
 if (window.dripCheckResume) window.dripResumeTest = checkResume()

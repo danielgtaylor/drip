@@ -2,7 +2,7 @@ import { copyAir, cpuWind } from './air.js'
 import { bind, dispatch } from './device.js'
 import { clearWash, read, unpackRuns } from './film.js'
 import { N, Tile } from '../paint.ts'
-import { decodeFilm, returnFilm } from './transfer.js'
+import { decodeFilm, returnFilm, sameFilm } from './transfer.js'
 
 // Synchronizing an editable layer has different requirements from storing
 // an undo film. Map only touched tiles and decode them directly into the
@@ -85,6 +85,9 @@ export async function syncFilm(page, track = false) {
         if (wet || flags & 1) active.add(k)
         else active.delete(k)
         if (!flags && !wet && !old) continue
+        const grainy = nonempty(grain)
+        if (paths && old && flags && !active.has(k) && !old.damp && !old.wind && !old.traps && !grainy &&
+            old.masked === !!(flags & 8) && (old.raised || !(flags & 4)) && sameFilm(old)) continue
         if (track) layer.before?.(k, old)
         if (!flags && !wet && !old?.oil) layer.tiles.delete(k)
         else {
@@ -97,7 +100,7 @@ export async function syncFilm(page, track = false) {
             tile.damp ??= new Float32Array(N)
             tile.damp.set(moisture)
           } else tile.damp = undefined
-          if (nonempty(grain)) {
+          if (grainy) {
             tile.traps ??= new Uint8Array(N)
             tile.traps.set(data.subarray((28*n+i)*N, (28*n+i+1)*N))
           } else tile.traps = undefined

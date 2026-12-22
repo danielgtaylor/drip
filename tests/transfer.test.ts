@@ -1,7 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { engine, cellPtr, floats, oilPtr, finishes, dampPtr } from '../src/kernel.ts'
-import { N } from '../src/paint.ts'
+import { N, Tile } from '../src/paint.ts'
+import { sameFilm } from '../src/gpu/transfer.js'
+
+test('a readback can reuse identical dry tiles but detects even the last changed cell', () => {
+  const tile = new Tile(0, 0)
+  floats.set(tile.data, cellPtr)
+  assert.equal(sameFilm(tile), true)
+  floats[cellPtr + tile.data.length - 1] = 0.00001
+  assert.equal(sameFilm(tile), false)
+})
 
 test('GPU tile conversion preserves four half channels including subnormal deposits', () => {
   const packed = new Uint32Array(engine.memory.buffer, engine.mappedTile(), N * 6)

@@ -44,3 +44,11 @@ export function decodeFilm(bytes, start) {
 export function returnFilm(tile) {
   tile.data.set(plane(cellPtr, N * 8))
 }
+// A full readback after flow also visits dry pigment outside the wash.
+// Compare the decoded bits before invalidating its cached pixels and undo.
+export function sameFilm(tile) {
+  const before = new Uint32Array(tile.data.buffer, tile.data.byteOffset, N * 8)
+  const after = new Uint32Array(floats.buffer, cellPtr * 4, N * 8)
+  for (let i = 0; i < before.length; i++) if (before[i] !== after[i]) return false
+  return true
+}

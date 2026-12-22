@@ -63,7 +63,14 @@ export function flowWater(event: Flow): Water {
 }
 // Older gpu entries can be CPU brush marks followed by GPU flow. Only
 // opt into the newer contact shaders when the entry records that choice.
-export type Entry = { gpu?: boolean; gpuBrush?: boolean; command: Command; layer: number; events: (Sample | Flow)[] }
+export type Entry = {
+  gpu?: boolean
+  gpuBrush?: boolean
+  rinsedBefore?: true
+  command: Command
+  layer: number
+  events: (Sample | Flow)[]
+}
 export type Project = {
   version: 1
   oilLoad?: OilLoad
@@ -72,6 +79,8 @@ export type Project = {
   rinsed?: true
   spec: Spec
   log: Entry[]
+  // Built-in examples keep their original marks below the undo boundary.
+  undoStart?: number
   light: Light
   speed?: number
   water?: Water
@@ -82,6 +91,7 @@ type Backup = Map<Layer, Map<number, Tile | undefined>>
 type Checkpoint = {
   film?: Film
   replay?: boolean
+  fromLog?: boolean
   entry: Entry
   sheets: Sheet[]
   active: Map<Layer, Set<number>>
@@ -129,6 +139,7 @@ export async function loadSample(patience = 8000) {
 }
 
 const HISTORY_BYTES = 88 * 1024 * 1024
+const HISTORY_LIMIT = 48
 export class Studio {
   spec: Spec
   paper: Paper
@@ -152,6 +163,7 @@ export class Studio {
     return { x: x * scale, y: y * scale }
   }
   log: Entry[] = []
+  private undoStart = 0
   history: Checkpoint[] = []
   future: Checkpoint[] = []
   live?: Live
@@ -222,7 +234,8 @@ export class Studio {
       ...(rinsed ? { rinsed: true as const } : undefined),
       spec: this.spec,
       log: this.provisional ? this.log.slice(0, -1) : this.log,
-      // Undo pauses a wet painting. History is local to the session, so
+      ...(this.undoStart && { undoStart: this.undoStart }),
+      // Undo pauses a wet painting. Redo is local to the session, so
       // save the effective clock even when Redo caused the pause.
       speed: this.future.length && this.wet ? 0 : this.speed,
       light: this.light,
@@ -412,6 +425,16 @@ export class Studio {
     return hexColor(r, g, b)
   }
 
+  // On reopen, only keep pointers into the existing recording. No pigment,
+  // layer lists or runoff paths are copied until the artist asks for Undo.
+  restoreHistory(start = 0) {
+    this.undoStart = start
+    this.history = this.log.slice(Math.max(start, this.log.length - HISTORY_LIMIT)).map(entry => ({
+      entry, selection: entry.layer, replay: true, fromLog: true, rinsed: !!entry.rinsedBefore,
+      sheets: [], changes: new Map(), phase: new Map(), runs: new Map(), active: new Map(),
+      paper: this.paper, bytes: 0,
+    }))
+  }
   private checkpoint(entry: Entry): Checkpoint {
     return {
       entry,
@@ -497,7 +520,7 @@ export class Studio {
     if (!this.provisional) this.trim()
   }
   private trim() {
-    while (this.history.length > 48) this.history.shift()!.film?.dispose()
+    while (this.history.length > HISTORY_LIMIT) this.history.shift()!.film?.dispose()
     let bytes = 0
     // Count both directions, starting with the nearest edits. Keep at
     // least the current checkpoint while its fluid is still changing.
@@ -514,7 +537,8 @@ export class Studio {
   replayTarget(redo: boolean): Project {
     const cp = (redo ? this.future : this.history).at(-1)!
     const log = redo ? [...this.log, cp.entry] : this.log.slice(0, -1)
-    return { ...this.project, selection: cp.selection, log }
+    // Do not apply the current tip's load or a later rinse to an earlier stroke.
+    return { ...this.project, selection: cp.selection, log, oilLoad: cp.oilLoad, rinsed: cp.rinsed || undefined }
   }
   finishReplay(redo: boolean, restored: Studio) {
     this.resolveFlow()
@@ -527,8 +551,8 @@ export class Studio {
     this.log = restored.log
     this.sheets = restored.sheets
     this.selection = cp.selection
-    this.residue = cp.residue
-    this.oilLoad = cp.oilLoad
+    this.residue = cp.fromLog ? restored.residue : cp.residue
+    this.oilLoad = cp.fromLog ? restored.oilLoad : cp.oilLoad
     this.rinsed = cp.rinsed
     this.mapped = undefined
     if (this.paper !== restored.paper) this.setPaper(restored.paper)
@@ -643,6 +667,7 @@ export class Studio {
       } else if (!('residue' in command)) command = { ...command, residue: this.carryColor(command.brush) }
     }
     const entry: Entry = { command, layer: this.selection, events: [] }
+    if (this.rinsed) entry.rinsedBefore = true
     this.log.push(entry)
     const cp = this.checkpoint(entry)
     cp.film = film
@@ -879,6 +904,8 @@ export function validate(project: Project) {
     (project.rinsed !== undefined && typeof project.rinsed !== 'boolean') ||
     (project.speed !== undefined && ![0, 1, 2, 4, 8].includes(project.speed)) ||
     !Array.isArray(log) ||
+    (project.undoStart !== undefined && (!Number.isInteger(project.undoStart) ||
+      project.undoStart < 0 || project.undoStart > log.length)) ||
     !Object.hasOwn(papers, spec.paper) ||
     typeof spec.name !== 'string' ||
     typeof spec.sample !== 'boolean' ||
@@ -899,7 +926,8 @@ export function validate(project: Project) {
   // add takes the highest live id plus one. Each holds a full-size canvas.
   const live = new Set([1])
   let top = 1
-  for (const { command: cmd, events, gpu, gpuBrush, layer } of log) {
+  for (const { command: cmd, events, gpu, gpuBrush, layer, rinsedBefore } of log) {
+    if (rinsedBefore !== undefined && rinsedBefore !== true) throw Error('Invalid brush state')
     if (gpuBrush !== undefined && typeof gpuBrush !== 'boolean') throw Error('Invalid brush hint')
     if (gpu !== undefined && typeof gpu !== 'boolean') throw Error('Invalid renderer hint')
     if (!Array.isArray(events)) throw Error('Missing stroke data')
@@ -1057,9 +1085,10 @@ export async function rebuild(studio: Studio, project: Project, tail: HistoryTai
 
 function complete(studio: Studio, project: Project) {
   studio.log = project.log
+  studio.restoreHistory(project.undoStart)
   // rinse() also empties the load, so let a saved load win.
   if (project.rinsed) studio.rinse()
-  studio.oilLoad = project.oilLoad
+  if (project.oilLoad) studio.oilLoad = project.oilLoad
   studio.speed = project.speed ?? 1
   studio.light = project.light
   studio.water = { ...defaultWater, ...project.water }

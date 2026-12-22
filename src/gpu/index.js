@@ -432,7 +432,7 @@ export function controller(studio, ps, refresh) {
       // Resume GPU flow after a CPU brush. Simultaneously wet sheets
       // still share one CPU transport step.
       const afterContact =
-        studio.history.at(-1)?.entry === entry && entry?.command.kind === 'stroke' && !canDab(entry.command, l)
+        !cp?.fromLog && cp?.entry === entry && entry?.command.kind === 'stroke' && !canDab(entry.command, l)
       if (
         !entry ||
         (!entry.gpu && !afterContact) ||
@@ -481,6 +481,9 @@ export function controller(studio, ps, refresh) {
     },
     get blocked() {
       return !!tail || inflight >= 3
+    },
+    get unsynced() {
+      return !!moving || (!!page && !mirror && !synced)
     },
     isWet: (l) => (page && !mirror && page.layer === l ? page.wet : undefined),
     display(s, refresh = false) {

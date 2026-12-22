@@ -3,7 +3,7 @@ import { Layer } from './paint.ts'
 import { Stroke } from './brush.ts'
 import { paintChanges } from './render.ts'
 import { clamp, defaultBrush, defaultLight, index, noise, papers, pools, rgb, texture } from './materials.ts'
-import type { Paper, Medium, Shape, Brush, Light } from './materials.ts'
+import type { Paper, Medium, Shape, Brush, Light, Residue } from './materials.ts'
 import type { OilLoad } from './pickup.ts'
 
 const memo = new Map<string, string>()
@@ -78,9 +78,9 @@ type Painted = { layer: Layer; changed: number[]; margins: Uint16Array; direct: 
 const strokes = new Map<string, Painted>()
 const images = new Map<string, string>()
 
-function paint(brush: Brush, paper: Paper, load?: OilLoad): Painted {
+function paint(brush: Brush, paper: Paper, load?: OilLoad, residue?: Residue): Painted {
   const layer = new Layer(212, 72)
-  const stroke = new Stroke(layer, brush, 'paint', paper, 1702, undefined, load)
+  const stroke = new Stroke(layer, brush, 'paint', paper, 1702, residue, load)
   if (brush.shape === 'knife') {
     for (let x = 17; x <= 199; x += 2) {
       const u = (x - 17) / 182
@@ -102,7 +102,7 @@ function paint(brush: Brush, paper: Paper, load?: OilLoad): Painted {
 // Brush previews are actual strokes rendered by the studio. The light
 // only enters the shading pass, so a moved lamp re-lights the same stroke.
 export function preview(shape: Shape, color: string, medium: Medium, options: Brush = defaultBrush,
-  light: Light = defaultLight, paper: Paper = 'cold', load?: OilLoad) {
+  light: Light = defaultLight, paper: Paper = 'cold', load?: OilLoad, residue?: Residue) {
   const size = shape === 'rigger' ? 10 : clamp(40 * Math.sqrt(options.size / 64), 12, 54)
   // Scale the amount on every hair with the footprint of the preview.
   const scale = (size / options.size) ** 2
@@ -110,9 +110,10 @@ export function preview(shape: Shape, color: string, medium: Medium, options: Br
   const carried = load?.map(v => v * scale)
   // Key on what the stroke receives. Every brush wider than the preview
   // draws the same mark.
-  const key = JSON.stringify([brush, paper, carried])
+  const stain = brush.dirty ? residue : undefined
+  const key = JSON.stringify([brush, paper, carried, stain])
   return recent(images, 64, key + JSON.stringify(light), () => {
-    const { layer, changed, margins, direct } = recent(strokes, 4, key, () => paint(brush, paper, carried))
+    const { layer, changed, margins, direct } = recent(strokes, 4, key, () => paint(brush, paper, carried, stain))
     // Repeat the first shading pass exactly: the same tiles, edges and order.
     layer.changed = new Set(changed)
     layer.margins.set(margins)

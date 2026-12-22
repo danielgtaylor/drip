@@ -352,7 +352,7 @@ main::before {
 .tools,
 .inspector,
 .dock,
-.inspector-trigger,
+.mobile-actions,
 .help,
 .beside {
   position: absolute;
@@ -487,7 +487,7 @@ main::before {
 .inspector .card {
   padding: var(--pad);
 }
-.inspector-trigger {
+.mobile-actions {
   display: none;
 }
 .segments,
@@ -565,7 +565,7 @@ main::before {
   font-weight: 500;
   letter-spacing: -0.01em;
   white-space: nowrap;
-  touch-action: none;
+  touch-action: pan-y;
   cursor: ew-resize;
   -webkit-touch-callout: none;
 }
@@ -1107,6 +1107,21 @@ h2 {
   margin-top: 3px;
   height: 42px;
 }
+.project-copy {
+  width: min(364px, 100% - 28px);
+  padding: 22px;
+  border: 0;
+  border-radius: 16px;
+  color: inherit;
+  box-shadow: var(--shadow);
+}
+.project-copy::backdrop { background: #17212e45; }
+.project-copy h2 { font-size: 18px; margin: 0; }
+.project-copy .text-row,
+.copy-actions { display: flex; align-items: center; gap: 9px; }
+.project-copy .hint { margin-top: 0; }
+.project-copy input { font-size: 16px; }
+.copy-actions button { flex: 1; height: 42px; margin: 0; }
 input[type='text'],
 select {
   border: 1px solid #dadce0;
@@ -1365,6 +1380,7 @@ kbd {
   box-shadow: 0 2px 6px #2222;
   pointer-events: none;
 }
+.surface:active ~ .tool-name { visibility: hidden; }
 /* Screen readers announce changes to a region that is already there, not
    a notice inserted along with its text. */
 .announce {
@@ -1406,6 +1422,18 @@ kbd {
   gap: 10px;
   padding: 6px 6px 6px 16px;
 }
+.notice.pen-offer {
+  width: max-content;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  pointer-events: auto;
+}
+.pen-offer div { margin-right: 4px; text-align: center; }
+.pen-offer button { min-height: 38px; padding: 0 12px; background: #ffffff20; }
+.pen-offer button:last-child { color: #17273b; background: #fff; }
 .notice.sticky .btn,
 .notice.sticky .btn:hover {
   height: 30px;
@@ -1423,10 +1451,7 @@ kbd {
 }
 @media (orientation: portrait) and (min-width: 651px) and (min-height: 928px) {
   .notice:not(.autosave-off) {
-    bottom: calc(env(safe-area-inset-bottom) + 298px + var(--bar-height) + 14px);
-  }
-  main:has(.oil-inspector) .notice:not(.autosave-off) {
-    bottom: calc(env(safe-area-inset-bottom) + 390px + var(--bar-height) + 14px);
+    bottom: calc(env(safe-area-inset-bottom) + var(--rack-height) + var(--bar-height) + 14px);
   }
 }
 /* Clear the paint controls button, and the tool row on a portrait iPad. */
@@ -1440,7 +1465,7 @@ kbd {
     top: calc(env(safe-area-inset-top) + var(--header) + 84px);
   }
 }
-/* Only the explicit blank paper action intercepts a touch. */
+/* The buttons take taps. The rest of the welcome card lets you paint. */
 .welcome {
   position: absolute;
   left: calc((100% + var(--tools) + var(--ref) - var(--inspector)) / 2);
@@ -1461,8 +1486,12 @@ kbd {
 .start-options {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 8px;
   margin: -5px -10px -5px 0;
+}
+.welcome:has(.start-options) {
+  max-width: calc(100% - 2 * var(--gutter));
+  animation: none;
 }
 .welcome button.link {
   padding: 9px 12px;
@@ -1473,9 +1502,13 @@ kbd {
   background: #eaf1ff;
   white-space: nowrap;
 }
-@media (max-width: 356px), (max-height: 530px) {
+@media (max-width: 440px), (max-height: 530px) {
   .welcome .start-options b { display: none; }
   .start-options { margin-left: -10px; }
+}
+@media (max-width: 440px) and (min-height: 660px) {
+  .start-options { display: grid; grid-template-columns: auto auto; }
+  .welcome .start-options b { display: block; grid-column: 1 / -1; padding-top: 5px; }
 }
 .welcome b {
   display: block;
@@ -1505,10 +1538,7 @@ kbd {
 @media (orientation: portrait) and (min-width: 651px) and (min-height: 928px) {
   .welcome {
     left: 50%;
-    bottom: calc(298px + var(--bar-height) + 14px);
-  }
-  main:has(.oil-inspector) .welcome {
-    bottom: calc(390px + var(--bar-height) + 14px);
+    bottom: calc(var(--rack-height) + var(--bar-height) + 14px);
   }
 }
 /* Above the paint controls, which can cover the middle of a phone. */
@@ -1728,16 +1758,19 @@ kbd {
   .inspector.expanded {
     display: flex;
   }
-  .inspector-trigger {
+  .mobile-actions {
     display: flex;
     top: 14px;
     right: var(--gutter);
+    gap: 8px;
+  }
+  .mobile-actions .btn {
     gap: 6px;
     padding: 0 8px;
     border-radius: 12px;
-    z-index: 2;
     height: 42px;
   }
+  .mobile-actions .btn.quick-peel { color: #08766d; background: #dff4ee; gap: 3px; font-weight: 600; }
   .inspector-trigger img {
     width: 25px;
   }
@@ -1941,6 +1974,16 @@ kbd {
   .help {
     display: none;
   }
+  .mobile-actions { flex-direction: column-reverse; }
+  .notice.tool-name {
+    right: calc(env(safe-area-inset-right) + var(--gutter));
+    bottom: calc(env(safe-area-inset-bottom) + var(--gutter));
+    left: auto;
+    transform: none;
+    max-width: 82px;
+    padding: 6px;
+    text-align: center;
+  }
   .welcome { bottom: 62px; }
 }
 
@@ -1992,12 +2035,13 @@ kbd {
     --tools: 54px;
     --pad: 16px;
     --bar-height: 50px;
+    --rack-height: 326px;
   }
   .frame {
     left: calc(var(--gutter) + var(--ref));
     right: var(--gutter);
     top: 90px;
-    bottom: 365px;
+    bottom: calc(var(--rack-height) + var(--bar-height) + 16px);
   }
   .tools {
     width: auto;
@@ -2022,7 +2066,7 @@ kbd {
     height: auto;
   }
   .dock {
-    bottom: 298px;
+    bottom: var(--rack-height);
     left: 50%;
   }
   .inspector,
@@ -2044,6 +2088,8 @@ kbd {
   .inspector .brush-settings,
   .inspector .palette {
     width: min(37%, 288px);
+    max-height: calc(var(--rack-height) - var(--gutter) - 8px);
+    overflow-y: auto;
   }
   main:has(.panel-light) .inspector {
     visibility: hidden;
@@ -2091,7 +2137,7 @@ kbd {
     gap: 7px;
   }
   .layers-trigger svg:last-child,
-  .inspector-trigger,
+  .mobile-actions,
   .inspector-dismiss {
     display: none;
   }
@@ -2178,19 +2224,27 @@ kbd {
   }
   .tools .tool-sample { margin: 0; }
   .tools .tool-sample::before { display: none; }
-  .inspector-trigger {
+  .mobile-actions { top: 10px; }
+  .mobile-actions .btn {
     height: 52px;
-    top: 10px;
     padding: 0 12px;
     gap: 9px;
   }
   .inspector-trigger span { display: inline; }
   .with-ref .inspector-trigger span { display: none; }
+  .with-ref .mobile-actions { flex-direction: column-reverse; }
   .with-ref .beside {
     left: calc(var(--gutter) + 148px);
     width: min(30vw, 100% - 2 * var(--gutter) - 232px);
   }
   .welcome { bottom: 134px; }
+}
+@media (max-width: 410px) {
+  .quick-peel + .inspector-trigger span { display: none; }
+}
+@media (max-width: 360px) {
+  .quick-peel span { display: none; }
+  .mobile-actions .btn { padding-inline: 9px; }
 }
 @media (max-height: 610px) {
   .help { display: none; }
@@ -2438,8 +2492,19 @@ kbd {
   .oil-inspector {max-height: calc(100% - 12px);}
 }
 @media (orientation: portrait) and (min-width: 651px) and (min-height: 928px) {
-  main:has(.oil-inspector) .frame {bottom: 455px;}
-  main:has(.oil-inspector) .dock {bottom: 390px;}
+  /* Keep the paper still when switching media. Pair the four knife
+     adjustments below the full-width Size control. */
+  .brush-settings:has(.blade-row) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 6px;
+  }
+  .brush-settings:has(.blade-row) > * { grid-column: 1 / -1; }
+  .brush-settings:has(.blade-row) > .range + .range {
+    grid-column: auto;
+    padding-inline: 6px;
+    font-size: 12px;
+  }
   .oil-inspector .card {padding: 12px;}
   .oil-inspector .brush-select {margin-block: 6px;}
   .oil-inspector .brush-settings .range {min-height: 29px;}

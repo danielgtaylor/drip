@@ -20,7 +20,7 @@ type Props = {
   setView: (v: View) => void
   refImage?: Reference
   pick: (point: Point) => void
-  change: (painted: boolean) => void
+  change: (painted: boolean, pen?: boolean) => void
   warn: (msg: string) => void
   setFitScale: (scale: number) => void
   pressure: PressureSettings
@@ -316,6 +316,7 @@ export function Surface({
     const d = drag.current
     for (const id of fingers.current.keys()) palms.current.add(id)
     fingers.current.clear()
+    pinch.current = undefined
     touchPick.current = undefined
     drag.current = undefined
     gauge.current!.hidden = true
@@ -331,7 +332,7 @@ export function Surface({
     e.preventDefault()
     safariPinch.current = undefined
     const pos = { x: e.clientX, y: e.clientY }
-    if (e.pointerType === 'pen' && fingers.current.size && !pinch.current && (!drag.current || drag.current.touch))
+    if (e.pointerType === 'pen' && fingers.current.size && (!drag.current || drag.current.touch))
       yieldToPen()
     if (e.pointerType === 'touch') {
       palms.current.delete(e.pointerId)
@@ -570,7 +571,7 @@ export function Surface({
       }
       studio.input.finish()
       drawing.current = false
-      change(true)
+      change(true, d.pencil && e.type === 'pointerup')
     }
     if (e.pointerType !== 'mouse') cursor.current!.hidden = true
   }
