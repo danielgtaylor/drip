@@ -213,6 +213,7 @@ export function oilBrushes(ps) {
     }
     return {
       mixed,
+      get rolling() { return !!current },
       supports: p => supports(s, p, mixed),
       flush,
       stop,

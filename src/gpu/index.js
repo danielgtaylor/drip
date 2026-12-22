@@ -138,7 +138,10 @@ export function controller(studio, ps, refresh) {
   function render() {
     if (!page) return
     const l = page.layer
-    let edits = mirror && l.changed.size ? page.upload(l.changed) : undefined
+    // The first moving dab uploads the CPU press. From then until the
+    // brush drains, readbacks invalidate shadows even on neighbouring
+    // tiles whose CPU copy is still blank. Uploading them erases live oil.
+    let edits = mirror && !moving?.rolling && l.changed.size ? page.upload(l.changed) : undefined
     if (oilEdits.size) {
       for (const key of edits ?? []) oilEdits.add(key)
       // A wake or fluid step can reach beyond the rolling oil rectangle.

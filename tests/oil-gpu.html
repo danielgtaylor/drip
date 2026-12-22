@@ -1,0 +1,68 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Oil brush WebGPU regression</title>
+<p>Checking live oil strokes…</p>
+<script type="module">
+  // Open /tests/oil-gpu.html with npm run dev in a WebGPU browser.
+  import { Studio } from '../src/studio.ts'
+  import { defaultBrush } from '../src/materials.ts'
+  import { N, OIL, STRIDE } from '../src/paint.ts'
+  import { programs } from '../src/gpu/device.js'
+  import { read } from '../src/gpu/film.js'
+  import { controller } from '../src/gpu/index.js'
+  import { warmOil } from '../src/gpu/oil.js'
+
+  // Compare the live lighting buffer with the paint returned to the CPU.
+  // Stored has six words per pixel, with oil height last and tile zero empty.
+  async function checkCoverage(studio) {
+    if (!studio.live) throw Error('Unexpected CPU fallback')
+    const { layer } = studio.current
+    const { state, ps } = studio.live.printPage(layer)
+    const [data] = await read(ps.d, ps.d.createCommandEncoder(), [state])
+    const film = new Float32Array(data)
+    let painted = 0, missing = 0
+    for (const [key, tile] of layer.tiles) {
+      for (let q = 0; q < N; q++) {
+        if (tile.data[q * STRIDE + OIL] <= 0) continue
+        painted++
+        if (!film[((key + 1) * N + q) * 6 + 5]) missing++
+      }
+    }
+    if (!painted) throw Error('Empty stroke')
+    if (missing) throw Error(`${missing} painted pixels missing from the display`)
+  }
+
+  async function check() {
+    const ps = await programs()
+    if (!ps) throw Error('WebGPU unavailable')
+    await warmOil(ps)
+    const studio = new Studio({ name: 'Swirls', width: 1152, height: 768, paper: 'cold', sample: false })
+    const live = controller(studio, ps, () => {})
+    studio.live = live
+    try {
+      const brush = { ...defaultBrush, medium: 'oil', size: 270, color: '#ff5600' }
+      await live.act({ kind: 'stroke', tool: 'paint', brush, seed: 782 })
+      if (!studio.activeStroke.movingOil) throw Error('Oil acceleration unavailable')
+      // The initial press needs a CPU upload. Once moving, the brush
+      // returns tiles in batches. Render between batches to catch gaps.
+      for (let i = 0; i <= 144; i++) {
+        const t = i / 144, angle = 6 * Math.PI * t
+        const x = 190 + 772 * t - 110 * Math.sin(angle)
+        const y = 205 + 358 * t - 100 * Math.cos(angle)
+        await live.draw({ x, y, pressure: .65 })
+        if (i % 3 === 0) studio.render()
+        if (i === 0) await checkCoverage(studio)
+      }
+      await live.finish()
+      document.body.append(studio.composite())
+      await checkCoverage(studio)
+    } finally {
+      live.close()
+    }
+  }
+  const status = document.querySelector('p')
+  check().then(() => status.textContent = 'Passed', error => {
+    status.textContent = 'Failed — ' + error.message
+    throw error
+  })
+</script>
