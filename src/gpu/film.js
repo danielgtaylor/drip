@@ -150,11 +150,8 @@ export async function snapshot(page) {
       enc.copyBufferToBuffer(grain, 0, p.traps, 0, grain.size)
       enc.copyBufferToBuffer(channels, 0, p.list, 0, channels.size)
       d.queue.submit([enc.finish()])
-      p.modified = null
       p.tick = tick
-      p.wet = wet
-      p.dirty = true
-      p.serial++
+      p.replaceWash(wet)
     },
     async unpack(cp, track = false) {
       const [rows, cells, grains, paths, breeze] = await cool()
@@ -340,13 +337,10 @@ async function seal(page, buffers, tick, wet, air) {
       tmp?.destroy()
       const oldTick = p.tick,
         oldWet = p.wet
-      p.modified = null
       p.tick = tick
-      p.wet = wet
+      p.replaceWash(wet)
       tick = oldTick
       wet = oldWet
-      p.dirty = true
-      p.serial++
     },
   }
 }

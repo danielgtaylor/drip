@@ -73,9 +73,11 @@ export function createPage(ps, l, id, printing = false, keys) {
   const paper = paperBuffer(d, id),
     tiles = init('tile tables', table)
   const base = { 0: cfg, 1: state, 2: damp, 3: paper, 4: tiles }
-  const capture = bind(d, ps.capture, { 0: cfg, 1: state, 6: halo })
-  const air = airField(d, ps, l, alloc, base, traps, halo)
-  const ordered = bind(d, ps.ordered, base)
+  const flowTiles = alloc('flow tiles', (count + 1) * 4)
+  const transport = { ...base, 9: flowTiles }
+  const capture = bind(d, ps.capture, { 0: cfg, 1: state, 2: damp, 4: tiles, 6: halo, 9: flowTiles })
+  const air = airField(d, ps, l, alloc, transport, traps, halo)
+  const ordered = bind(d, ps.ordered, transport)
   const list = alloc('drips', runBytes)
   const flag = alloc('wet', 4)
   const check = bind(d, ps.wet, { 1: state, 2: damp, 7: flag })
@@ -97,6 +99,8 @@ export function createPage(ps, l, id, printing = false, keys) {
   if (!printing && !context) throw Error('Missing WebGPU canvas')
   context?.configure({ device: d, format: ps.format, alphaMode: 'premultiplied' })
   function mark(left, top, right, bottom) {
+    // Includes smudges that pull wash outside the oil footprint.
+    shadeAll = true
     if (!p.modified) return
     for (let y = top & ~63; y < bottom; y += 64)
       for (let x = left & ~63; x < right; x += 64) p.modified.add(l.key(x, y))
@@ -113,6 +117,9 @@ export function createPage(ps, l, id, printing = false, keys) {
     texture,
     surface,
     brush,
+    flowTiles,
+    flowed: false,
+    uploaded: new Set(),
     modified: new Set(),
     serial: 0,
     frame: 0,
@@ -129,10 +136,14 @@ export function createPage(ps, l, id, printing = false, keys) {
       dispatch(pass, ps.dryPaper, bind(d, ps.dryPaper, { 1: state, 2: damp }), 32, count)
       pass.end()
       d.queue.submit([enc.finish()])
+      p.replaceWash(false)
+    },
+    // Drying and film restoration replace the wash across the sheet.
+    replaceWash(wet) {
       p.modified = null
-      p.wet = false
+      p.wet = wet
       p.serial++
-      p.dirty = true
+      shadeAll = p.dirty = true
     },
     present,
     // Draw the finished texture to the canvas again, without relighting.
@@ -144,6 +155,7 @@ export function createPage(ps, l, id, printing = false, keys) {
     close,
     upload,
     oilWrite(keys, mixed) {
+      if (mixed && p.wet) shadeAll = true
       if (mixed && p.modified) for (const k of keys) p.modified.add(k)
       reserveOil(keys, true, mixed)
       trace = p.dirty = true
@@ -160,6 +172,7 @@ export function createPage(ps, l, id, printing = false, keys) {
     shading,
     light,
     reflect,
+    shadeAll = false,
     trace = true
   const oilSlots = new Map()
   let oils = alloc('oil finish', 16),
@@ -223,6 +236,9 @@ export function createPage(ps, l, id, printing = false, keys) {
     })
     const hidden = reserveOil(ids, false)
     if (!ids.length) return
+    // Even dry CPU pigments must round-trip through the packed GPU
+    // representation on the next flow sync. Keep this across reloads.
+    if (!printing) for (const key of ids) p.uploaded.add(key)
     const group = bind(d, ps.upload, { 0: setup, 1: state, 2: damp, 4: tiles, 5: staging, 6: oils, 7: traps })
     let cursor
     function put(a) {
@@ -297,9 +313,9 @@ export function createPage(ps, l, id, printing = false, keys) {
   }
   if (!printing) reload()
   function step(angle, water = defaultWater) {
-    p.modified = null
+    p.flowed = true
     const tick = p.tick++
-    p.dirty = true
+    shadeAll = p.dirty = true
     const { x, y } = angle,
       g = Math.hypot(x, y),
       drive = 0.15 / Math.max(1, Math.abs(x) + Math.abs(y))
@@ -313,11 +329,13 @@ export function createPage(ps, l, id, printing = false, keys) {
         l,
         [x * drive, y * drive, absorb, spread * 0.118],
         [tooth, water.diffusion / 50, water.edge / 50, 2 ** ((water.drying - 50) / 25)],
-        [phase, rate, tick, g],
+        // A nonzero step stamp exactly representable in f32. Reusing
+        // a stamp on wrap or undo can only include extra tiles.
+        [phase, rate, (tick & 0xffffff) + 1, g],
       ),
     )
     const enc = d.createCommandEncoder()
-    if (g > 0.08 && !flow) flow = incline(d, ps.inclination, base, count, alloc, list, traps)
+    if (g > 0.08 && !flow) flow = incline(d, ps.inclination, base, count, alloc, list, traps, flowTiles)
     enc.clearBuffer(list, 0, g > 0.08 && water.drips ? 4 : 8)
     const pass = enc.beginComputePass()
     dispatch(pass, ps.capture, capture, 1, 1, count)
@@ -341,9 +359,9 @@ export function createPage(ps, l, id, printing = false, keys) {
     const [data] = await read(d, enc, [flag])
     if (serial === p.serial) p.wet = !!new Uint32Array(data)[0]
   }
-  // The colour texture and occlusion mask persist between frames. For a
-  // CPU oil edit, include the shadow rays' full 32 px reach on every side.
-  // A new light, a new page, fluid motion and print all need the whole sheet.
+  // The colour texture and occlusion mask persist between frames. Only
+  // oil height casts shadows, with a maximum ray length of 32 px. Flow
+  // and displaced water can change colour farther away in the same frame.
   const region = new Float32Array(4)
   // In WebKit a snapshot taken between draws can read the next drawable
   // in the swap chain, two frames behind the one just submitted. Once the
@@ -419,10 +437,11 @@ export function createPage(ps, l, id, printing = false, keys) {
       trace = p.dirty = false
       return
     }
-    dispatch(draw, ps.shade, shading, nx, ny, nz)
+    if (shadeAll) dispatch(draw, ps.shade, shading, 8, 8, slots)
+    else dispatch(draw, ps.shade, shading, nx, ny, nz)
     draw.end()
     display(enc)
-    trace = p.dirty = false
+    trace = shadeAll = p.dirty = false
     if (settle) {
       clearTimeout(pause)
       if (frame) cancelAnimationFrame(frame)

@@ -124,6 +124,7 @@ export function remainingHistory(before: Project, after: Project) {
 export type HistoryTail = { extra: Flow[]; entries: Entry[] }
 export type RestoreOptions = {
   accelerate?: (studio: Studio, project: Project, tail: HistoryTail, options: RestoreOptions, total: number) => Promise<boolean>
+  keepUndo?: number
   progress?: (fraction: number) => void
   signal?: AbortSignal
 }

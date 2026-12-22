@@ -1,0 +1,137 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Water flow WebGPU regression</title>
+<p>Checking sparse water flow…</p>
+<script type="module">
+  // Open /tests/flow-gpu.html with npm run dev in a WebGPU browser.
+  import { programs } from '../src/gpu/device.js'
+  import { createPage } from '../src/gpu/page.js'
+  import { syncFilm } from '../src/gpu/sync.js'
+  import { snapshot } from '../src/gpu/film.js'
+  import { accelerate } from '../src/gpu/replay.js'
+  import { restore } from '../src/studio.ts'
+  import { Layer } from '../src/paint.ts'
+  import { Stroke } from '../src/brush.ts'
+  import { defaultBrush, defaultLight } from '../src/materials.ts'
+
+  function sheet(ps) {
+    const layer = new Layer(515, 387)
+    const paper = new Uint8ClampedArray(layer.width * layer.height * 4)
+    paper.fill(153)
+    layer.importWash(paper)
+    return createPage(ps, layer, 'cold')
+  }
+
+  function contact(page, tool, x, y, size, water = 100) {
+    const pen = new Stroke(page.layer, { ...defaultBrush, size, water }, tool, 'cold', 819)
+    const flush = page.brush.stroke(pen)
+    pen.to({ x, y, pressure: 1 })
+    pen.to({ x: x + 33, y: y + 16, pressure: .8 })
+    pen.finish()
+    flush()
+  }
+
+  function compare(a, b) {
+    if (a.tiles.size !== b.tiles.size || a.active.size !== b.active.size ||
+        a.phase !== b.phase || JSON.stringify(a.runs) !== JSON.stringify(b.runs))
+      throw Error('Different flow state')
+    for (const [k, tile] of a.tiles) {
+      if (a.active.has(k) !== b.active.has(k)) throw Error('Different wet tiles')
+      for (const field of ['data', 'damp', 'wind', 'traps', 'oil', 'body', 'ground', 'stain', 'intercoat']) {
+        const left = tile[field], right = b.tiles.get(k)?.[field]
+        if (left?.length !== right?.length || left?.some((v, i) => v !== right[i]))
+          throw Error(`Different ${field} on tile ${k}`)
+      }
+    }
+  }
+
+  async function mixedReplay() {
+    const project = {
+      version: 1, selection: 1, light: defaultLight, tilt: { x: .12, y: .68 },
+      spec: { name: 'Mixed', width: 385, height: 289, sample: false, paper: 'cold' },
+    }
+    const log = []
+    for (let i = 0; i < 10; i++) {
+      if (i === 5) log.push({ layer: 1, command: { kind: 'clear' }, events: [] })
+      const oil = i % 2 === 1
+      const brush = { ...defaultBrush, medium: oil ? 'oil' : 'watercolor', color: oil ? '#ff5600' : '#2855b9' }
+      const x = 40 + i * 29
+      const events = [[x, 64, .9, 0], [x + 37, 171, .75, 24]]
+      if (!oil) events.push([5, .12, .68])
+      log.push({ layer: 1, gpu: true, command: { kind: 'stroke', tool: 'paint', seed: 45 + i, brush }, events })
+    }
+    // A no-op layer edit after each wash forces the reference replay to
+    // close its GPU page before the next oil brush touches the CPU tiles.
+    const reset = { layer: 1, command: { kind: 'change', changes: { opacity: 100 } }, events: [] }
+    const separate = log.flatMap(e => e.command.brush?.medium === 'watercolor' ? [e, reset] : [e])
+    const a = await restore({ ...project, log }, { accelerate })
+    const b = await restore({ ...project, log: separate }, { accelerate })
+    compare(a.current.layer, b.current.layer)
+  }
+
+  async function undo() {
+    const project = {
+      version: 1, selection: 1, light: defaultLight, tilt: { x: .24, y: .64 },
+      spec: { name: 'Flow', width: 320, height: 256, sample: false, paper: 'cold' },
+      log: Array.from({ length: 8 }, (_, i) => ({
+        layer: 1, gpu: true,
+        command: { kind: 'stroke', tool: 'paint', seed: 347 + i, brush: { ...defaultBrush, size: 70 } },
+        events: [[42 + 22 * i, 103, .8, 0], [91 + 20 * i, 130, .7, 28], [5, .24, .64]],
+      })),
+    }
+    let replays = 0
+    const options = { accelerate: async (...args) => {
+      if (!await accelerate(...args)) throw Error('GPU replay unavailable')
+      replays++
+      return true
+    } }
+    const studio = await restore(structuredClone(project), options)
+    for (let i = 1; i <= 6; i++) {
+      await studio.undo(undefined, options)
+      if (replays !== 2) throw Error('Unexpected Undo replay')
+      const reference = await restore({ ...project, log: project.log.slice(0, -i) }, { accelerate })
+      compare(studio.current.layer, reference.current.layer)
+      if (JSON.stringify(studio.residue) !== JSON.stringify(reference.residue)) throw Error('Different brush load')
+    }
+  }
+
+  async function check() {
+    const ps = await programs()
+    if (!ps) throw Error('WebGPU unavailable')
+    const pages = [sheet(ps), sheet(ps)]
+    const [sparse, dense] = pages
+    const all = new Uint32Array(dense.count + 1)
+    const saved = []
+    try {
+      for (let stage = 0; stage < 8; stage++) {
+        for (const [i, page] of pages.entries()) {
+          if (!stage) contact(page, 'paint', 62, 61, 76)
+          if (stage === 1) contact(page, 'paint', 457, 381, 40, 0)
+          if (stage === 2) saved.push(await snapshot(page))
+          if (stage === 3) contact(page, 'blow', 78, 74, 90)
+          if (stage === 4) saved[i].restore(page)
+          if (stage === 5) contact(page, 'paint', 258, 105, 160)
+          if (stage === 7) page.dry()
+          for (let j = 0; j < 12; j++) {
+            // Force every tile through both passes on the reference page.
+            if (page === dense) ps.d.queue.writeBuffer(page.flowTiles, 0, all.fill(page.tick + 1))
+            page.step(stage < 2 ? { x: 0, y: 0 } : { x: .1, y: .88 })
+          }
+          if (page === dense) page.modified = null
+          await syncFilm(page)
+        }
+        compare(sparse.layer, dense.layer)
+      }
+    } finally {
+      for (const film of saved) film.dispose()
+      for (const page of pages) page.close()
+    }
+    await undo()
+    await mixedReplay()
+  }
+  const status = document.querySelector('p')
+  check().then(() => status.textContent = 'Passed', error => {
+    status.textContent = 'Failed — ' + error.message
+    throw error
+  })
+</script>

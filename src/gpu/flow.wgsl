@@ -110,6 +110,7 @@ fn connected(c:Cell,d:f32)->bool{return (c.w>.12||d>.2)&&c.oil<.025;}
 // the entire line. The barrier separates all reads from all writes.
 @group(0) @binding(5) var<storage,read> traps: array<u32>;
 @group(0) @binding(6) var<storage,read_write> halo: array<Stored>;
+@group(0) @binding(9) var<storage,read_write> flowing:array<atomic<u32>>;
 @compute @workgroup_size(64)
 fn capture(@builtin(global_invocation_id) id:vec3u){
   let base=(id.z+1u)*4096u;
@@ -119,6 +120,14 @@ fn capture(@builtin(global_invocation_id) id:vec3u){
   let h=(id.z+1u)*128u+id.x;
   halo[h]=state[a];
   halo[h+64u]=state[b];
+  // This sweep moves water by one cell. Wake the adjacent tile only
+  // at a wet endpoint. Slot zero is the unused off-page sentinel.
+  let corner=pixel(vec3u(0,0,id.z));
+  if(state[a].w>0.0){atomicStore(&flowing[slot(corner-dir)],u32(cfg.extra.z));}
+  if(state[b].w>0.0){atomicStore(&flowing[slot(corner+dir*64)],u32(cfg.extra.z));}
+  for(var i=base+id.x;i<base+4096u;i+=64u){
+    if(state[i].w>0.0||moisture[i]>0.0){atomicStore(&flowing[id.z+1u],u32(cfg.extra.z));break;}
+  }
 }
 // Wind belongs to the outgoing face. A neighbour uses this same
 // velocity for its incoming flux, so wind cannot create water or dye.
@@ -137,9 +146,13 @@ fn fade(@builtin(global_invocation_id) id:vec3u){
   let v=unpack2x16float(air[i])*.91;
   air[i]=select(0u,pack2x16float(v),abs(v.x)+abs(v.y)>.005);
 }
+var<workgroup> needed:u32;
 @compute @workgroup_size(64)
 fn advance(@builtin(global_invocation_id) id:vec3u){
   let dir=direction();
+  // All lanes must take the same branch before the storage barrier.
+  if(id.x==0u){needed=atomicLoad(&flowing[id.z+1u]);}
+  if(workgroupUniformLoad(&needed)!=u32(cfg.extra.z)){return;}
   let p=pixel(vec3u(vec2u(dir)*id.x+vec2u(dir.yx)*id.y,id.z));
   let valid=onPage(p);
   let i=(id.z+1u)*4096u+select(id.y*64u+id.x,id.x*64u+id.y,dir.y==1);
@@ -198,7 +211,7 @@ fn disperse(start:vec2i,end:i32){
   for(var base=0;base<end;base+=64){
     let origin=start+dir*base;
     let tile=slot(origin);
-    if(tile==0u){run=0;continue;}
+    if(tile==0u||atomicLoad(&flowing[tile])!=u32(cfg.extra.z)){run=0;continue;}
     let first=tile*4096u+select((line&63u)*64u,line&63u,dir.y==1);
     let n=min(end-base,64);
     for(var j=0;j<n;j++){

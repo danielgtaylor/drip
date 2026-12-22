@@ -3,6 +3,7 @@
 // one stream and every pixel it reads or writes throughout the transfer.
 @group(0) @binding(9) var<storage,read_write> owner:array<atomic<u32>>;
 @group(0) @binding(10) var<storage,read_write> sites:array<atomic<u32>>;
+@group(0) @binding(11) var<storage,read_write> flowing:array<atomic<u32>>;
 var<workgroup> grains:array<f32,64>;
 var<workgroup> grade:f32;
 const LANES=64u;
@@ -247,6 +248,7 @@ fn streams(@builtin(local_invocation_index) lane:u32,@builtin(workgroup_id) grou
           if(amount>prior){atomicAdd(&sites[i>>2u],(amount-prior)<<shift);}
         }
         let dyeIn=mixed*v.y+splitMix*(v.x-v.y);
+        atomicStore(&flowing[i>>12u],u32(cfg.extra.z));
         storeCell(i,Cell(c.w+fluid.x,c.m+fluid.y,c.r+dyeIn.r,c.g+dyeIn.g,c.b+dyeIn.b,c.flakes+dyeIn.a,c.bound,c.oil));
       }
       weights[lane]=vec4f(total,0,0);

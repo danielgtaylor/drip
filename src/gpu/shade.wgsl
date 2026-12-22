@@ -250,8 +250,10 @@ fn illuminate(pos:vec2f,s:Finish,t:vec4f,oilSlope:vec2f,coat:f32,ink:Ink)->vec4f
 }
 
 @compute @workgroup_size(8,8)
-fn shade(@builtin(global_invocation_id) id:vec3u){
-  let p=lightingPixel(id);
+fn shade(@builtin(global_invocation_id) id:vec3u,@builtin(num_workgroups) groups:vec3u){
+  // A full colour pass can share the uniforms of a smaller shadow pass.
+  // Its tile list starts at the origin. On a one-tile sheet both offsets are zero.
+  let p=select(pixel(id),lightingPixel(id),groups.z==1u);
   if(!inside(p)){return;}
   let s=material(p);
   var slope=vec2f(0);

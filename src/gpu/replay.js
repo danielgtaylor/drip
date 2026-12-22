@@ -9,13 +9,10 @@ const sample = (e) => e.length === 4 || e.length === 6
 // benefits from GPU diffusion, even if the brush itself was a CPU brush.
 const level = (e) => !sample(e) && e[0] >= 32 && !e[1] && !e[2]
 
-export async function accelerate(studio, project, { extra, entries }, { progress, signal }, total, movie) {
+export async function accelerate(studio, project, { extra, entries }, { progress, signal, keepUndo = 0 }, total, movie) {
   const last = project.log[project.log.length - entries.length - 1]
-  if (
-    !entries.some((e) => e.gpu || e.events.some(level)) &&
-    !(extra.length && (last?.gpu || extra.some(level)))
-  )
-    return false
+  const lastGPU = entries.findLastIndex((e) => e.gpu || e.events.some(level))
+  if (lastGPU < 0 && !(extra.length && (last?.gpu || extra.some(level)))) return false
   const ps = await programs().catch((err) => {
     // A movie can still use the CPU timeline if shader setup fails.
     if (!movie) throw err
@@ -23,9 +20,11 @@ export async function accelerate(studio, project, { extra, entries }, { progress
   })
   signal?.throwIfAborted()
   if (!ps || !fits(ps, studio.current.layer)) return false
-  const lastPaint = entries.findLast((e) => e.command.kind === 'stroke' && e.command.tool === 'paint')
+  const keepFrom = entries.length - keepUndo
+  const lastPaint = entries.findLast((e, i) => i < keepFrom && e.command.kind === 'stroke' && e.command.tool === 'paint')
   const { d } = ps
   let p,
+    mirror,
     flush,
     done = 0,
     strokes = 0,
@@ -57,21 +56,37 @@ export async function accelerate(studio, project, { extra, entries }, { progress
     if (movie) return movie.advance(delay, done, strokes, present)
     if (performance.now() - since >= budget) return yieldFrame()
   }
-  async function commit() {
+  async function commit(close = true) {
     p.brush.submit()
-    await syncFilm(p)
-    p.close()
-    p = undefined
+    await syncFilm(p, !!studio.history.length)
+    if (close) {
+      p.close()
+      p = undefined
+    }
     check()
   }
   const eligible = (l) => fits(ps, l) && !studio.sheets.some((s) => s.layer !== l && s.layer.active.size)
+  function open(layer) {
+    if (mirror?.layer === layer) {
+      p = mirror
+      mirror = undefined
+      // Upload checks tile revisions. Reload restores the clock and runs
+      // just as creating a fresh page after a CPU stroke would.
+      p.upload(layer.changed)
+      p.reload()
+    } else {
+      mirror?.close()
+      mirror = undefined
+      p = createPage(ps, layer, studio.paper)
+    }
+  }
   async function flow(e, gpu) {
     const [n, x, y] = e
     if (!n) return
     const water = flowWater(e)
     if (!p && (gpu || level(e)) && studio.wet && !studio.activeStroke) {
       const l = studio.sheets.find((s) => s.layer.active.size)?.layer
-      if (l && eligible(l)) p = createPage(ps, l, studio.paper)
+      if (l && eligible(l)) open(l)
     }
     if (p && !gpu && (x || y)) await commit()
     if (p) {
@@ -105,7 +120,7 @@ export async function accelerate(studio, project, { extra, entries }, { progress
   }
   try {
     for (const e of extra) await flow(e, last?.gpu)
-    for (const entry of entries) {
+    for (const [index, entry] of entries.entries()) {
       check()
       const l = studio.sheets.find((s) => s.id === entry.layer)?.layer
       // The live session judged this entry after committing the other
@@ -113,11 +128,28 @@ export async function accelerate(studio, project, { extra, entries }, { progress
       if (p && p.layer !== l) await commit()
       const dry = entry.gpuBrush && entry.command.kind === 'dry' && l && ![...l.tiles.values()].some(t => t.oil)
       const gpu = l && entry.gpu && (dry || canDab(entry.command, l, !!entry.gpuBrush)) && eligible(l)
-      if (p && (!gpu || p.layer !== l)) await commit()
+      if (p && !gpu) {
+        await commit(false)
+        mirror = p
+        p = undefined
+      }
+      // Keep at most one page across strokes on the same sheet. Movies
+      // consume the changed set when they composite a CPU frame.
+      if (mirror && (movie || index > lastGPU || mirror.layer !== l ||
+          entry.command.kind !== 'stroke' || !eligible(l))) {
+        mirror.close()
+        mirror = undefined
+      }
+      if (index >= keepFrom) {
+        // Read the boundary without resetting the page's full tick count.
+        // Diagonal flow depends on more than the saved four-phase cycle.
+        if (p) await commit(false)
+        studio.remember(entry)
+      }
       if (gpu && dry) studio.selection = entry.layer
       else studio.apply(entry)
       if (gpu) {
-        p ??= createPage(ps, l, studio.paper)
+        if (!p) open(l)
         if (dry) {
           p.brush.submit()
           p.dry()
@@ -138,7 +170,7 @@ export async function accelerate(studio, project, { extra, entries }, { progress
           if (j === release) {
             studio.finish()
             flush?.()
-            if (flush?.residue && entry === lastPaint && !movie)
+            if (flush?.residue && (entry === lastPaint || index >= keepFrom) && !movie)
               studio.residue = await flush.residue()
             flush = undefined
           }
@@ -159,6 +191,7 @@ export async function accelerate(studio, project, { extra, entries }, { progress
     else if (p) await commit()
     return true
   } finally {
+    mirror?.close()
     p?.close()
     d.removeEventListener('uncapturederror', fail)
   }

@@ -14,21 +14,26 @@ export async function syncFilm(page, track = false) {
   const { d } = ps
   const active = new Set(layer.active)
   let keys
-  if (modified) {
+  const paths = !modified || page.flowed
+  if (!paths) {
     keys = [...modified].sort((a, b) => a - b)
   } else {
-    // After flow, runoff and undo can reach arbitrary tiles, including
-    // ones which have just become empty. Keep a precise occupancy map.
+    // Flow stamps accumulate until readback. Include contacts and fading
+    // wind too. A restore or a dry command invalidates the entire map.
+    // Check occupancy even for touched tiles that have become empty.
     const mask = d.createBuffer({ size: count * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
     try {
       const enc = d.createCommandEncoder()
       const pass = enc.beginComputePass()
       dispatch(pass, ps.occupancy, bind(d, ps.occupancy, { 1: state, 2: damp, 9: mask }), count)
       pass.end()
-      const [raw] = await read(d, enc, [mask])
+      const [raw, changed] = await read(d, enc, modified ? [mask, page.flowTiles] : [mask])
+      const touched = changed && new Uint32Array(changed)
       const used = new Uint32Array(raw)
       keys = []
       for (let k = 0; k < count; k++) {
+        if (touched && !touched[k + 1] && !modified.has(k) && !page.uploaded.has(k) &&
+            !layer.tiles.get(k)?.wind) continue
         if (used[k]) keys.push(k)
         else {
           const t = layer.tiles.get(k)
@@ -45,9 +50,7 @@ export async function syncFilm(page, track = false) {
       }
     } finally { mask.destroy() }
   }
-  // Contacts do not edit the runoff channel list. A changed phase, a
-  // restore or a step invalidates the entire set and includes the paths.
-  const paths = !modified
+  // Contacts alone do not edit the runoff channel list.
   for (let base = 0; base < keys.length || (base === 0 && paths); base += batch) {
     const n = Math.min(keys.length-base, batch)
     const end = n * bytes
@@ -114,6 +117,11 @@ export async function syncFilm(page, track = false) {
   }
   layer.active = active
   layer.phase = page.tick & 3
+  if (paths) {
+    page.flowed = false
+    page.uploaded.clear()
+    d.queue.writeBuffer(page.flowTiles, 0, new Uint32Array(count + 1))
+  }
   page.modified = new Set()
 }
 

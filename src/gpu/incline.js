@@ -21,12 +21,12 @@ export async function tiltPrograms(d, prefix) {
 
 export const pathStart = 30992
 export const runBytes = pathStart + 192 * 512 * 8
-export function incline(d, ps, base, capacity, alloc, list, traps) {
+export function incline(d, ps, base, capacity, alloc, list, traps, flowTiles) {
   const desc = new ArrayBuffer(48),
     slope = alloc('direction', 48, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
   const flux = alloc('outflow', (capacity + 1) * 4096 * 4)
   const pools = alloc('pools', (capacity + 1) * 64 * 24)
-  const buffers = { ...base, 5: slope, 6: flux, 7: pools, 8: list, 9: flux, 10: traps }
+  const buffers = { ...base, 5: slope, 6: flux, 7: pools, 8: list, 9: flux, 10: traps, 11: flowTiles }
   const using = (name, ids) => bind(d, ps[name], Object.fromEntries(ids.map((i) => [i, buffers[i]])))
   const groups = {
     plan: using('plan', [0, 1, 3, 4, 5, 6, 7]),
@@ -38,7 +38,7 @@ export function incline(d, ps, base, capacity, alloc, list, traps) {
     continuity: using('continuity', [0, 1, 4, 8]),
     outlets: using('outlets', [0, 3, 4, 5, 7, 8]),
     reserve: using('reserve', [0, 1, 3, 4, 5, 7, 8, 9]),
-    streams: using('streams', [0, 1, 3, 4, 5, 8, 9, 10]),
+    streams: using('streams', [0, 1, 3, 4, 5, 8, 9, 10, 11]),
   }
   function step(enc, pass, tick, x, y, g, absorb, water, count) {
     const vertical = +(Math.abs(y) >= Math.abs(x)),

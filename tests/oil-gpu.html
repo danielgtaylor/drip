@@ -5,6 +5,7 @@
 <script type="module">
   // Open /tests/oil-gpu.html with npm run dev in a WebGPU browser.
   import { Studio } from '../src/studio.ts'
+  import { Stroke } from '../src/brush.ts'
   import { defaultBrush } from '../src/materials.ts'
   import { N, OIL, STRIDE } from '../src/paint.ts'
   import { programs } from '../src/gpu/device.js'
@@ -30,6 +31,63 @@
     }
     if (!painted) throw Error('Empty stroke')
     if (missing) throw Error(`${missing} painted pixels missing from the display`)
+  }
+
+  async function checkLighting(studio) {
+    const { layer } = studio.current
+    const page = studio.live.printPage(layer)
+    const { d } = page.ps
+    const bytesPerRow = layer.width * 4
+    async function pixels() {
+      const target = d.createBuffer({
+        size: bytesPerRow * layer.height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      })
+      try {
+        const enc = d.createCommandEncoder()
+        enc.copyTextureToBuffer({ texture: page.texture }, { buffer: target, bytesPerRow }, [layer.width, layer.height])
+        d.queue.submit([enc.finish()])
+        await target.mapAsync(GPUMapMode.READ)
+        return new Uint32Array(target.getMappedRange().slice(0))
+      } finally { target.destroy() }
+    }
+    const local = await pixels()
+    // Changing light identity forces a complete shadow and colour pass.
+    studio.light = { ...studio.light }
+    page.present(studio.light)
+    const full = await pixels()
+    const i = local.findIndex((v, i) => v !== full[i])
+    if (i >= 0) throw Error(`Stale pixel at ${i % layer.width}, ${Math.floor(i / layer.width)}`)
+  }
+
+  async function mixed(ps, wet) {
+    const studio = new Studio({ name: 'Wash', width: 960, height: 640, paper: 'cold', sample: false })
+    const { layer } = studio.current
+    layer.importWash(new Uint8ClampedArray(layer.width * layer.height * 4).fill(148))
+    if (wet) {
+      const stroke = new Stroke(layer, { ...defaultBrush, size: 180, water: 100 }, 'paint', 'cold', 115)
+      stroke.to({ x: 120, y: 120, pressure: 1 })
+      stroke.to({ x: 920, y: 520, pressure: 1 })
+      stroke.finish()
+    }
+    const live = studio.live = controller(studio, ps, () => {})
+    try {
+      for (const tool of ['paint', 'smudge']) {
+        const brush = { ...defaultBrush, medium: 'oil', size: 270, color: '#ff5600' }
+        await live.act({ kind: 'stroke', tool, brush, seed: 782 })
+        for (let i = 0; i <= 24; i++) {
+          await live.draw({ x: 105 + i * 32, y: 180 + i * 13 - 87 * Math.sin(i / 3), pressure: .65 })
+          if (wet && i % 4 === 0) live.advance(Infinity)
+          if (i % 2 === 0) {
+            studio.render()
+            await checkLighting(studio)
+          }
+        }
+        if (!studio.log.at(-1).gpu) throw Error(`Mixed ${tool} did not run on GPU`)
+        await live.finish()
+        studio.render()
+        await checkLighting(studio)
+      }
+    } finally { live.close() }
   }
 
   async function check() {
@@ -59,6 +117,8 @@
     } finally {
       live.close()
     }
+    await mixed(ps, false)
+    await mixed(ps, true)
   }
   const status = document.querySelector('p')
   check().then(() => status.textContent = 'Passed', error => {

@@ -406,6 +406,57 @@ function paint(s: Studio) {
 }
 const saved = (s: Studio): Project => JSON.parse(JSON.stringify(s.project))
 
+test('one Undo replay rebuilds the next five edits without changing the film or brush', () =>
+  withSheet(async sheet => {
+    function mark(seed: number) {
+      sheet.act({ kind: 'stroke', tool: 'paint', brush: defaultBrush, seed })
+      sheet.draw({ x: seed * 11, y: 65, pressure: .85 })
+      sheet.draw({ x: seed * 11 + 27, y: 44, pressure: 1 })
+      sheet.finish()
+      sheet.advance(Infinity)
+    }
+    mark(1)
+    mark(2)
+    sheet.act({ kind: 'add' })
+    sheet.rinse()
+    mark(4)
+    sheet.act({ kind: 'paper', paper: 'rough' })
+    sheet.selection = 1
+    mark(6)
+    sheet.act({ kind: 'clear' })
+    const original = saved(sheet)
+    const s = await restore(structuredClone(original))
+    let replays = 0
+    for (let i = 0; i < 6; i++) {
+      const target = s.history.at(-1)!
+      const expected = await restore({
+        ...original, log: original.log.slice(0, -1 - i), selection: target.entry.layer,
+        rinsed: target.entry.rinsedBefore,
+      })
+      await s.undo(undefined, { accelerate: async () => { replays++; return false } })
+      assert.equal(replays, 1)
+      assert.equal(s.selection, expected.selection)
+      assert.equal(s.paper, expected.paper)
+      assert.deepEqual(s.residue, expected.residue)
+      assert.equal(s.rinsed, expected.rinsed)
+      assert.equal(s.sheets.length, expected.sheets.length)
+      for (const [j, { layer }] of s.sheets.entries()) {
+        const ref = expected.sheets[j].layer
+        assert.equal(layer.phase, ref.phase)
+        assert.deepEqual(layer.active, ref.active)
+        assert.deepEqual(layer.runs, ref.runs)
+        assert.equal(layer.tiles.size, ref.tiles.size)
+        for (const [key, tile] of layer.tiles)
+          for (const field of ['data', 'traps', 'damp', 'wind'] as const)
+            assert.deepEqual(tile[field], ref.tiles.get(key)?.[field])
+      }
+    }
+    assert.ok(s.history.at(-1)?.replay)
+    for (let i = 0; i < 6; i++) await s.redo()
+    assert.deepEqual(saved(s), original)
+    assert.equal(paint(s), paint(sheet))
+  }))
+
 test('Undo before the pen lifts takes back the whole mark, ignores the rest of the drag and can redo it', () =>
   withSheet(async () => {
     const cmd = snapshot.log[0].command

@@ -4,7 +4,6 @@ import { createPage, fits } from './page.js'
 import { syncFilm } from './sync.js'
 import { snapshot } from './film.js'
 import { accelerate } from './replay.js'
-import { restore } from '../studio.ts'
 import { canDab } from './pen.js'
 import { oilBrushes, warmOil } from './oil.js'
 
@@ -144,8 +143,9 @@ export function controller(studio, ps, refresh) {
     let edits = mirror && !moving?.rolling && l.changed.size ? page.upload(l.changed) : undefined
     if (oilEdits.size) {
       for (const key of edits ?? []) oilEdits.add(key)
-      // A wake or fluid step can reach beyond the rolling oil rectangle.
-      edits = mirror ? [...oilEdits] : undefined
+      // This covers all oil height changes, even when the wash moves
+      // beyond the brush. The page tracks those colour changes separately.
+      edits = [...oilEdits]
       oilEdits.clear()
     }
     if (lit !== studio.light || page.dirty) {
@@ -378,7 +378,7 @@ export function controller(studio, ps, refresh) {
       // both the displayed page and the GPU controller intact.
       let restored
       try {
-        restored = await restore(studio.replayTarget(redo), { accelerate, ...options })
+        restored = await studio.rebuildEdit(redo, { accelerate, ...options })
       } catch (error) {
         if (options?.signal?.aborted) return
         throw error

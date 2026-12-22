@@ -429,11 +429,25 @@ export class Studio {
   // layer lists or runoff paths are copied until the artist asks for Undo.
   restoreHistory(start = 0) {
     this.undoStart = start
-    this.history = this.log.slice(Math.max(start, this.log.length - HISTORY_LIMIT)).map(entry => ({
+    const kept = new Map(this.history.map(cp => [cp.entry, cp]))
+    const first = Math.max(start, this.log.length - HISTORY_LIMIT)
+    this.history = this.log.slice(first).map(entry => kept.get(entry) ?? {
       entry, selection: entry.layer, replay: true, fromLog: true, rinsed: !!entry.rinsedBefore,
       sheets: [], changes: new Map(), phase: new Map(), runs: new Map(), active: new Map(),
       paper: this.paper, bytes: 0,
-    }))
+    })
+  }
+  // A replay for Undo can also reconstruct the preceding edits. Collect
+  // their first writes exactly like live strokes, within the same budget.
+  remember(entry: Entry) {
+    const cp = this.checkpoint(entry)
+    cp.fromLog = true
+    cp.selection = entry.layer
+    cp.rinsed = !!entry.rinsedBefore
+    if (cp.rinsed) cp.residue = cp.oilLoad = undefined
+    this.history.push(cp)
+    this.trim()
+    this.watch(cp)
   }
   private checkpoint(entry: Entry): Checkpoint {
     return {
@@ -534,11 +548,14 @@ export class Studio {
     }
   }
 
-  replayTarget(redo: boolean): Project {
+  rebuildEdit(redo: boolean, options?: RestoreOptions) {
     const cp = (redo ? this.future : this.history).at(-1)!
     const log = redo ? [...this.log, cp.entry] : this.log.slice(0, -1)
     // Do not apply the current tip's load or a later rinse to an earlier stroke.
-    return { ...this.project, selection: cp.selection, log, oilLoad: cp.oilLoad, rinsed: cp.rinsed || undefined }
+    const project = { ...this.project, selection: cp.selection, log, oilLoad: cp.oilLoad, rinsed: cp.rinsed || undefined }
+    // Bound the extra work on the first Undo, especially for GPU readbacks.
+    const keepUndo = redo ? 0 : Math.min(5, this.history.length - 1)
+    return restore(project, { ...options, keepUndo })
   }
   finishReplay(redo: boolean, restored: Studio) {
     this.resolveFlow()
@@ -548,6 +565,18 @@ export class Studio {
     // Deltas refer to specific Layer objects. Rebuild the opposite
     // direction from its log too once those objects have been replaced.
     for (const c of [...this.history, ...this.future]) if (!c.replay) this.release(c)
+    // Only the replay's checkpoints refer to the new layers. Keep any
+    // original brush state from live edits evicted under memory pressure.
+    for (let i = 1; i <= this.history.length; i++) {
+      const previous = this.history.at(-i)!
+      const kept = restored.history.at(-i)
+      if (!kept || kept.replay || kept.entry !== previous.entry) break
+      if (previous.fromLog) this.history[this.history.length - i] = kept
+      else {
+        const { sheets, changes, phase, runs, active, paper, bytes } = kept
+        Object.assign(previous, { sheets, changes, phase, runs, active, paper, bytes, replay: false })
+      }
+    }
     this.log = restored.log
     this.sheets = restored.sheets
     this.selection = cp.selection
@@ -556,10 +585,10 @@ export class Studio {
     this.rinsed = cp.rinsed
     this.mapped = undefined
     if (this.paper !== restored.paper) this.setPaper(restored.paper)
-    this.watch()
+    this.watch(this.history.at(-1))
   }
   private async replayEdit(redo: boolean, options?: RestoreOptions) {
-    const restored = await restore(this.replayTarget(redo), options)
+    const restored = await this.rebuildEdit(redo, options)
     options?.signal?.throwIfAborted()
     this.finishReplay(redo, restored)
   }
@@ -867,8 +896,9 @@ function* flowEvents(studio: Studio, e: Flow, rebuilding: boolean) {
 
 // Timelapse yields the display delay. During recovery the same generator
 // counts completed work, including dry intervals that can be skipped.
-export function* playback(studio: Studio, log: Entry[], rebuilding = false) {
-  for (const entry of log) {
+export function* playback(studio: Studio, log: Entry[], rebuilding = false, keepUndo = 0) {
+  for (const [index, entry] of log.entries()) {
+    if (index >= log.length - keepUndo) studio.remember(entry)
     studio.apply(entry)
     let ms = 0
     let end = entry.events.length - 1
@@ -1053,14 +1083,14 @@ export async function rebuild(studio: Studio, project: Project, tail: HistoryTai
     } catch (error) {
       signal?.throwIfAborted()
       console.warn('Could not restore on the GPU, replaying on the CPU.', error)
-      return restore(project, {signal, progress})
+      return restore(project, { signal, progress, keepUndo: options.keepUndo })
     }
   }
   let done = 0
   let t = performance.now()
   function* steps() {
     for (const e of extra) yield* flowEvents(studio, e, true)
-    yield* playback(studio, entries, true)
+    yield* playback(studio, entries, true, options.keepUndo)
   }
   // A MessageChannel yields to input without the nested timeout penalty.
   const tasks = new MessageChannel()
