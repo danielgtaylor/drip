@@ -1,0 +1,14 @@
+{
+  "native/Recovery.swift": "a8639772ed65535eef4698ccff27f39cd101464fd20b338123d0f4858287e783",
+  "native/package.sh": "56f4b2b9e74810e1eb2e7d8acc2a7428662e5a487ed171c92aa1ff62f280ee91",
+  "native/release.sh": "feb0f89fac7ff5045f1b29686856b964d7985383ba42e1b213ac9f6f146cd6fe",
+  "slider.css": "399a38ea12431e03101c0d8b64349edeef13f6cf35f1431c31e3ac6850f27406",
+  "theme.css": "d600f03f93f121ee8b88520d2a75e09a800b903cd43f4068aaa5b9d6228247cd",
+  "tools/offline.mjs": "db7f305593c63066c0bbe3186263a2976e67f834849feb891a0d03be0c0b137b",
+  "tools/standalone.mjs": "7b2f1322f9326f55a08211048f6a7cd4eaff5f44b6b52fdc8e40e9d2dd0bd551",
+  "tools/worker.js": "de2413c0be32addffa61ef596202b47c13bbe35390afd38d4f584b88a5cc9055",
+  "web/controls.ts": "d68dcd5a5b7fa240537453ce9fafb315a029c2e1b8137c67ccaf3a691b10703c",
+  "web/files.ts": "e66eec262558d1e949c3406e7e9c93e34c247ed8ad0c5a02f19e1a0c196a5c03",
+  "web/offline.ts": "7ec5f2e3ab24133c04b22316a763e4d028b0e031c26fa5ac3e9b9ddbab547d10",
+  "web/slider.ts": "bdf15bb354ad0b9f7ca6dab37f46c90a3483de7cb19921655c7889c0981a1c3d"
+}

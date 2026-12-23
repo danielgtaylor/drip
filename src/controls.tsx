@@ -1,3 +1,4 @@
+import { createSlider } from '../vmkit/web/slider.ts'
 import { h } from 'preact'
 import type { ComponentChildren, JSX } from 'preact'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
@@ -82,174 +83,22 @@ export function Range({
   cubic, hue, onReset, set,
 }: RangeProps) {
   const box = useRef<HTMLDivElement>(null)
-  const field = useRef<HTMLInputElement>(null)
-  const returnFocus = useRef(false)
-  const drag = useRef<{ id: number; start: number; touchY?: number; bounds: DOMRect; moved: boolean }>()
-  const [editing, edit] = useState(false)
-  const [tap, preview] = useState<{ x: number; n: number }>()
-  const shown = tap?.n ?? value
-  const fraction = clamp((shown - min) / (max - min))
-  const suffix = unit === 'px' ? ' px' : unit
-  const scale = 1 / step
-  const round = (n: number) => Math.round(clamp(n, min, max) * scale) / scale
-  function position(x: number, bounds: DOMRect) {
-    const t = clamp((x - bounds.left) / bounds.width)
-    return round(min + (max - min) * (cubic ? t ** 3 : t))
-  }
-  function reset() {
-    drag.current = undefined
-    preview(undefined)
-    if (onReset) onReset()
-    else set(defaultValue)
-  }
-
-  // A second click mustn't briefly rinse a loaded brush, steer a wet wash
-  // or write an undo entry. Show the tap immediately, flush it before any
-  // other action, and bypass the wait entirely for drags and keyboard input.
+  const slider = useRef<ReturnType<typeof createSlider>>()
   useLayoutEffect(() => {
-    if (!tap) return
-    const apply = () => {
-      preview(undefined)
-      if (tap.n !== value) set(tap.n)
+    const suffix = unit === 'px' ? ' px' : unit
+    const options = {
+      label, value, min, max, step, defaultValue, onReset, set, unit,
+      curve: cubic ? 'cubic' as const : 'linear' as const,
+      format: (n: number) => (n === value && valueText) || n + suffix,
     }
-    function outside(e: PointerEvent) {
-      if (!box.current?.contains(e.target as Node)) apply()
-    }
-    const id = window.setTimeout(apply, 300)
-    window.addEventListener('pointerdown', outside, true)
-    window.addEventListener('keydown', apply, true)
-    return () => {
-      window.clearTimeout(id)
-      window.removeEventListener('pointerdown', outside, true)
-      window.removeEventListener('keydown', apply, true)
-    }
-  }, [tap])
-
-  useLayoutEffect(() => {
-    if (!editing) {
-      if (returnFocus.current) box.current?.querySelector('input')?.focus({ preventScroll: true })
-      returnFocus.current = false
-      return
-    }
-    const el = field.current!
-    el.focus()
-    el.select()
-    // The canvas and panel backdrop prevent the normal focus change.
-    const outside = (e: PointerEvent) => { if (e.target !== el) el.blur() }
-    window.addEventListener('pointerdown', outside, true)
-    return () => window.removeEventListener('pointerdown', outside, true)
-  }, [editing])
-  function typeValue() {
-    drag.current = undefined
-    preview(undefined)
-    edit(true)
-  }
-  function commit(el: HTMLInputElement) {
-    const text = el.value.trim().replace(',', '.')
-    const n = Number(text)
-    if (text && Number.isFinite(n) && round(n) !== value) set(round(n))
-    edit(false)
-  }
-  function down(e: JSX.TargetedPointerEvent<HTMLDivElement>) {
-    if (editing || drag.current || e.button !== 0 || (e.ctrlKey && e.pointerType === 'mouse')) return
-    e.preventDefault()
-    // A second press while the first tap waits is a double tap, so neither
-    // tap applies. On the number it types a value, elsewhere it resets.
-    if (tap && Math.abs(tap.x - e.clientX) <= (e.pointerType === 'mouse' ? 8 : 16)) {
-      const number = box.current!.querySelector('output')!.getBoundingClientRect()
-      if (e.clientX >= number.left - 12) typeValue()
-      else reset()
-      return
-    }
-    if (tap) preview(undefined)
-    e.currentTarget.setPointerCapture(e.pointerId)
-    drag.current = {
-      id: e.pointerId, start: e.clientX, touchY: e.pointerType === 'touch' ? e.clientY : undefined,
-      bounds: e.currentTarget.getBoundingClientRect(), moved: false,
-    }
-  }
-  function scrub(e: JSX.TargetedPointerEvent<HTMLDivElement>) {
-    const d = drag.current
-    if (!d || d.id !== e.pointerId) return
-    const dx = Math.abs(e.clientX - d.start)
-    if (!d.moved && d.touchY !== undefined) {
-      // Let vertical swipes scroll the drawer, even before the browser
-      // cancels this pointer. A tap still sets the value on release.
-      const dy = Math.abs(e.clientY - d.touchY)
-      if (dy >= 8 && dy > dx) {
-        drag.current = undefined
-        return
-      }
-      d.moved = dx >= 8
-    } else if (dx > 2) d.moved = true
-    const n = position(e.clientX, d.bounds)
-    if (d.moved) {
-      preview(undefined)
-      if (n !== value) set(n)
-    } else if (e.type === 'pointerup') {
-      preview({ x: e.clientX, n })
-    }
-    if (e.type === 'pointerup') drag.current = undefined
-  }
-  const display = shown + suffix
-  return (
-    <div
-      ref={box}
-      class={'range' + (hue ? ' hue' : '')}
-      style={{ '--value': (cubic ? Math.cbrt(fraction) : fraction) * 100 + '%' }}
-      title={editing ? undefined : 'Drag to adjust · Double-click the number to type · Double-click elsewhere or right-click to reset (' + defaultValue + suffix + ')'}
-      onPointerDown={down}
-      onPointerMove={scrub}
-      onPointerUp={scrub}
-      onPointerCancel={(e) => { if (drag.current?.id === e.pointerId) drag.current = undefined }}
-      onLostPointerCapture={(e) => { if (drag.current?.id === e.pointerId) drag.current = undefined }}
-      onContextMenu={(e) => {
-        if (editing) return
-        e.preventDefault()
-        reset()
-      }}
-    >
-      <span>{label}</span>
-      {editing ? (
-        <input
-          ref={field}
-          type="text"
-          inputMode={min < 0 ? 'text' : step < 1 ? 'decimal' : 'numeric'}
-          aria-label={label}
-          defaultValue={String(value)}
-          onBlur={(e) => commit(e.currentTarget)}
-          onKeyDown={(e) => {
-            if (e.key !== 'Enter' && e.key !== 'Escape') return
-            e.stopPropagation()
-            e.preventDefault()
-            returnFocus.current = true
-            if (e.key === 'Escape') e.currentTarget.value = String(value)
-            e.currentTarget.blur()
-          }}
-        />
-      ) : (
-        <>
-          <output aria-hidden="true">{(!tap && valueText) || display}</output>
-          <input
-            type="range"
-            min={min}
-            max={max}
-            step={step}
-            value={shown}
-            aria-label={label}
-            aria-valuetext={(!tap && valueText) || display}
-            onInput={(e) => set(e.currentTarget.valueAsNumber)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === 'F2') typeValue()
-              else if (e.key === 'Delete' || e.key === 'Backspace') reset()
-              else return
-              e.preventDefault()
-            }}
-          />
-        </>
-      )}
-    </div>
-  )
+    if (slider.current) slider.current.update(options)
+    else slider.current = createSlider(options, box.current!)
+  })
+  useLayoutEffect(() => () => {
+    slider.current?.destroy()
+    slider.current = undefined
+  }, [])
+  return <div ref={box} class={'vm-slider range' + (hue ? ' hue' : '')} />
 }
 export function Switch({
   icon,

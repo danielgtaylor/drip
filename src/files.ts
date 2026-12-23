@@ -1,3 +1,4 @@
+import { dataURL, saveFile, shareFile } from '../vmkit/web/files.ts'
 import { cache, discardCache, resume } from './cache.ts'
 import { canvas, rebuild, loadSample, starter, Studio, validate } from './studio.ts'
 import type { Project } from './studio.ts'
@@ -154,34 +155,11 @@ export async function openLocal(saved?: Painting, options: RestoreOptions = {}) 
   return studio
 }
 
-async function dataURL(blob: Blob, signal?: AbortSignal) {
-  const reader = new FileReader()
-  await new Promise<void>((resolve, reject) => {
-    const cancel = () => reader.abort()
-    signal?.addEventListener('abort', cancel, { once: true })
-    reader.onloadend = () => signal?.removeEventListener('abort', cancel)
-    reader.onabort = () => reject(signal?.reason)
-    reader.onerror = () => reject(reader.error)
-    reader.onload = () => resolve()
-    reader.readAsDataURL(blob)
-  })
-  signal?.throwIfAborted()
-  return reader.result
-}
-
 export async function download(blob: Blob, name: string, signal?: AbortSignal, original?: string) {
   const native = window.webkit?.messageHandlers?.save
-  if (native) {
-    native.postMessage({ name, data: await dataURL(blob, signal), original: original ?? '' })
-    return
-  }
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(blob)
-  link.download = name
-  document.body.append(link)
-  link.click()
-  link.remove()
-  setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+  return saveFile(blob, name, native && (async (file, name) => {
+    native.postMessage({ name, data: await dataURL(file, signal), original: original ?? '' })
+  }), signal)
 }
 
 export function supportsSharing(format: 'png' | 'jpg') {
@@ -201,17 +179,8 @@ export async function shareImage(file: File): Promise<'done' | 'tap' | 'download
     native.postMessage({ name: file.name, data: await dataURL(file) })
     return 'done'
   }
-  try {
-    const payload = { files: [file] }
-    if (!navigator.canShare?.(payload)) return 'download'
-    if (navigator.userActivation?.isActive === false) return 'tap'
-    await navigator.share(payload)
-    return 'done'
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') return 'done'
-    if (error instanceof DOMException && error.name === 'NotAllowedError') return 'tap'
-    return 'download'
-  }
+  const result = await shareFile(file)
+  return result === 'cancelled' ? 'done' : result
 }
 declare global {
   interface Window {

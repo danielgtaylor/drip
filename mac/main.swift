@@ -109,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
     private let checkingResume = CommandLine.arguments.contains("--check-resume")
     private let page = Bundle.main.url(forResource:"studio",withExtension:"html")!
     // Recent ends of the page's process, to tell one crash from a loop.
-    private var terminations: [Date] = []
+    private var recovery = Recovery()
     private var pageAlive = true
     private var quitting = false
     private var pendingProjects: [URL] = []
@@ -351,9 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
         pageAlive = false
         readyForImports = false
         guard !testing && !checkingResume && !quitting else { return }
-        let now = Date()
-        terminations = terminations.filter { now.timeIntervalSince($0) < 60 } + [now]
-        guard terminations.count >= 3 else {
+        if recovery.shouldReload() {
             webView.loadFileURL(page, allowingReadAccessTo:page)
             return
         }
@@ -365,7 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
         alert.addButton(withTitle:"Quit")
         alert.beginSheetModal(for:window) { response in
             if response == .alertFirstButtonReturn {
-                self.terminations.removeAll()
+                self.recovery.reset()
                 webView.loadFileURL(self.page, allowingReadAccessTo:self.page)
             } else {
                 NSApp.terminate(nil)

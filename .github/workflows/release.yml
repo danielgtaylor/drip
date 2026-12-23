@@ -12,10 +12,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - name: Check version and architecture
@@ -28,10 +28,7 @@ jobs:
       - name: Build and verify Drip
         run: |
           npm run mac
-          codesign --verify --deep --strict build/Drip.app
-          build/Drip.app/Contents/MacOS/Drip --smoke-test
-          ditto -c -k --norsrc --noextattr --keepParent build/Drip.app Drip-macOS.zip
-          shasum -a 256 Drip-macOS.zip > Drip-macOS.zip.sha256
+          sh vmkit/native/release.sh Drip Drip-macOS.zip --smoke-test
       - name: Publish the Mac download
         env:
           GH_TOKEN: ${{ github.token }}

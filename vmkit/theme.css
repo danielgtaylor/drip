@@ -1,0 +1,72 @@
+/* Semantic colors can be scoped to an individual instrument or the entire page.
+   Custom properties only. No resets, global touch policy or font downloads. */
+:where([data-vm]) {
+  --vm-ui: 'Inter Variable', Inter, system-ui, sans-serif;
+  --vm-display: 'Space Grotesk Variable', Space, var(--vm-ui);
+  --vm-space: 4px;
+  --vm-control-radius: 8px;
+  --vm-panel-radius: 14px;
+  --vm-target: 36px;
+  --vm-focus: var(--vm-accent);
+  --vm-feedback: 130ms;
+}
+:where([data-vm="rift"]) {
+  --vm-fill: #204744;
+  --vm-well: #252933;
+  --vm-number: #91f4e2;
+  --vm-edge: #ffffff12;
+  --vm-hover: #51ead088;
+  --vm-canvas: #101218;
+  --vm-panel: #191c24;
+  --vm-control: #252933;
+  --vm-line: #2b303b;
+  --vm-ink: #edf0f7;
+  --vm-muted: #929bad;
+  --vm-accent: #51ead0;
+  --vm-on-accent: #0c3531;
+  --vm-danger: #ff9595;
+}
+:where([data-vm="drip"]) {
+  --vm-fill: #c9ddfc;
+  --vm-well: #eef0f3;
+  --vm-number: #283953;
+  --vm-edge: #2a406712;
+  --vm-hover: #326ad965;
+  --vm-canvas: #ededea;
+  --vm-panel: #fdfdfc;
+  --vm-control: #f2f3f4;
+  --vm-line: #e5e6e6;
+  --vm-ink: #23272d;
+  --vm-muted: #6e7279;
+  --vm-accent: #326ad9;
+  --vm-on-accent: white;
+  --vm-danger: #ae2744;
+  --vm-focus: #5583de;
+  --vm-control-radius: 9px;
+  --vm-panel-radius: 18px;
+}
+:where([data-vm="prism"]) {
+  --vm-fill: #424e37;
+  --vm-well: #292937;
+  --vm-number: #ccfc72;
+  --vm-edge: #ffffff14;
+  --vm-hover: #ccfc7288;
+  --vm-canvas: #090912;
+  --vm-panel: #191924eb;
+  --vm-control: #292937;
+  --vm-line: #ffffff1a;
+  --vm-ink: #f7f6fc;
+  --vm-muted: #b0b2c4;
+  --vm-accent: #ccfc72;
+  --vm-on-accent: #1a2014;
+  --vm-danger: #ffaeba;
+  --vm-target: 44px;
+  --vm-control-radius: 13px;
+  --vm-panel-radius: 22px;
+}
+@media (pointer: coarse) {
+  :where([data-vm]) { --vm-target: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :where([data-vm]) { --vm-feedback: 0ms; }
+}

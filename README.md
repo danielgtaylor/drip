@@ -2,9 +2,9 @@
 
 Paint with watercolors that run down the page, drag a palette knife through wet oil and move the light across metallic paint. Drip runs locally in a browser or as an offline Mac app.
 
-**[Start painting](https://danielgtaylor.github.io/drip/)** · **[Download for Mac](https://github.com/danielgtaylor/drip/releases/latest/download/Drip-macOS.zip)** · [Release notes and checksum](https://github.com/danielgtaylor/drip/releases/latest)
+**[Start painting](https://drip.voxelmud.com/)** · **[Download for Mac](https://github.com/danielgtaylor/drip/releases/latest/download/Drip-macOS.zip)** · [Release notes and checksum](https://github.com/danielgtaylor/drip/releases/latest)
 
-[![Drip showing the Alpine Lake starter painting, color palette and brush controls](docs/studio.jpg)](https://danielgtaylor.github.io/drip/)
+[![Drip showing the Alpine Lake starter painting, color palette and brush controls](docs/studio.jpg)](https://drip.voxelmud.com/)
 
 ## Try it
 
@@ -17,7 +17,7 @@ On your first visit, drag on the lake, start with blank paper or open **Examples
 
 Use a pen, fingertip, trackpad or mouse. With a mouse, slow down for a fuller stroke or flick to taper. Pinch to zoom and use two fingers to pan, or hold Space and drag. Use **Fit canvas** to see the whole sheet again. After your first pen stroke, Drip offers to reserve fingers for pan and zoom so you can rest your hand on the screen. You can change **Draw with pen only** in **Brush settings** at any time. Open **Studio guide** in the title menu for more controls.
 
-On a phone, tap **Brush** and choose a swatch to go straight back to painting. Swipe up or down to scroll the controls and drag sideways on a slider to adjust it. **Peel mask** appears beside **Brush** while the current layer has masking fluid. A new phone canvas defaults to 4 × 3 inches at 300 dpi, oriented to fit the available space.
+On a phone, tap **Brush** and choose a swatch to go straight back to painting. Swipe up or down to scroll the controls and drag sideways on a slider to adjust it. Tap its number to type a value. Double-tap the track to reset it. **Peel mask** appears beside **Brush** while the current layer has masking fluid. A new phone canvas defaults to 4 × 3 inches at 300 dpi, oriented to fit the available space.
 
 ## Keep your paintings
 
@@ -62,3 +62,10 @@ GitHub Actions tests pull requests and deploys the built site on pushes to `main
 ## License
 
 [MIT](LICENSE). See [third-party notices](public/ThirdPartyNotices.txt) for the bundled libraries, icons and typeface. The Alpine Lake starter is an AI-generated image imported as dry watercolor. The editable examples are recorded Drip projects.
+
+
+## VoxelMud Kit
+
+This checkout includes the shared files it uses in `vmkit/`. Builds work independently. To update them, edit `vmkit.json` as needed and run `npm run kit:sync -- ../drip` from a sibling `voxel-mud` checkout. Review the diff, run the app tests and include `vmkit/versions.json` with the changes.
+
+Browser projects belong to their original site. If you still use an older installation, save editable copies there before moving to the new address.

@@ -1,17 +1,19 @@
+@import '../vmkit/theme.css';
+@import '../vmkit/slider.css';
 :root {
   font:
     13px/1.45 'Inter Variable',
     -apple-system,
     system-ui,
     sans-serif;
-  color: #23272d;
-  background: #ededea;
+  color: var(--vm-ink);
+  background: var(--vm-canvas);
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
-  --blue: #326ad9;
-  --secondary: #6e7279;
-  --line: #e5e6e6;
-  --control: #f2f3f4;
+  --blue: var(--vm-accent);
+  --secondary: var(--vm-muted);
+  --line: var(--vm-line);
+  --control: var(--vm-control);
   --shadow: 0 4px 12px #2b2c3110, 0 1px 3px #2426280d, 0 0 0 1px #2f33380b;
 }
 * {
@@ -550,70 +552,13 @@ main::before {
 .brush-select .btn:last-child {
   width: 42px;
 }
-.range {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  min-height: 33px;
-  padding: 0 10px;
-  border-radius: 7px;
-  background: linear-gradient(to right, #c9ddfc var(--value), #eef0f3 var(--value));
-  box-shadow: inset 0 0 0 1px #2a406712;
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-  touch-action: pan-y;
-  cursor: ew-resize;
-  -webkit-touch-callout: none;
-}
-.range + .range {
-  margin-top: 6px;
-}
-.range:hover {
-  box-shadow: inset 0 0 0 1px #326ad965;
-}
-.range:focus-within {
-  outline: 2px solid var(--blue);
-  outline-offset: 1px;
-}
+.range { --vm-slider-height: 33px; }
+.range + .range { margin-top: 6px; }
 output {
   font-variant-numeric: tabular-nums;
   color: #656a72;
   font-size: 12px;
   font-weight: 480;
-}
-.range output {
-  font-size: inherit;
-  font-weight: 550;
-  color: #283953;
-}
-.range input[type='range'] {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  pointer-events: none;
-}
-.range:has(input[type='text']) {
-  background: white;
-  cursor: text;
-}
-.range input[type='text'] {
-  min-width: 0;
-  min-height: 0;
-  padding: 0;
-  border: none;
-  outline: none;
-  text-align: right;
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-}
-@media (pointer: coarse) {
-  .range input[type='text'] { font-size: 16px; }
 }
 .color-name {
   width: 100%;

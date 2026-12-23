@@ -1,3 +1,4 @@
+import { inlinePage } from '../vmkit/tools/standalone.mjs'
 // Bundle the studio in a standalone local document. WKWebView can load
 // it offline without a localhost server or relaxed file-origin permissions.
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs'
@@ -14,16 +15,6 @@ const js = readFileSync('dist/assets/' + asset('.js'), 'utf8').replaceAll(
 const sample = data('alpine.png', 'image/png')
 const html = readFileSync('dist/index.html', 'utf8')
   .replace(/<link rel="(?:apple-touch-icon|manifest)".*?>/g, '')
-  .replace(/<script .*?<\/script>/, '')
-  .replace(/<link rel="stylesheet".*?>/, () => '<style>' + css + '</style>')
   .replaceAll('./favicon.png?v=4', data('favicon.png', 'image/png'))
-  .replace(
-    '</body>',
-    () =>
-      '<script>window.dripSample="' +
-      sample +
-      '"</script><script type="module">' +
-      js.replaceAll('</script', '<\\/script') +
-      '</script></body>',
-  )
-writeFileSync('build/Drip.app/Contents/Resources/studio.html', html)
+const page = inlinePage({ html, css, js }, { before: '<script>window.dripSample="' + sample + '"</script>' })
+writeFileSync('build/Drip.app/Contents/Resources/studio.html', page)

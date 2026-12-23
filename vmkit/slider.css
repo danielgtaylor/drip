@@ -1,0 +1,102 @@
+/* Drip's filled control, scoped independently of app layout and typography. */
+.vm-slider {
+  box-sizing: border-box;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  min-height: var(--vm-slider-height, var(--vm-target));
+  padding: 0 var(--vm-slider-pad, 10px);
+  gap: 4px;
+  border-radius: 7px;
+  font-size: var(--vm-slider-font, 13px);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--vm-ink);
+  white-space: nowrap;
+  /* Paint the edge behind the text and clip it to the same corners as the fill. */
+  --vm-divider: color-mix(in srgb, var(--vm-number) 60%, var(--vm-fill));
+  background:
+    linear-gradient(var(--vm-divider) 0 0) var(--value) center / 1px 100% no-repeat,
+    linear-gradient(to right, var(--vm-fill) var(--value), var(--vm-well) var(--value));
+  box-shadow: inset 0 0 0 1px var(--vm-edge);
+  cursor: ew-resize;
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.vm-slider:hover { box-shadow: inset 0 0 0 1px var(--vm-hover) }
+.vm-slider:focus-within { outline: 2px solid var(--vm-accent); outline-offset: 1px }
+.vm-slider .vm-caption { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.vm-slider > :is(.vm-caption, output) { text-shadow: 0 0 2px var(--vm-well) }
+.vm-slider > output {
+  flex: none;
+  font-size: inherit;
+  font-weight: 550;
+  color: var(--vm-number);
+  font-variant-numeric: tabular-nums;
+}
+.vm-slider > input[type='range'] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  /* Handle pointer input on the track so a touch browser cannot move its
+     invisible thumb before the second tap or during a scroll. */
+  opacity: 0;
+  pointer-events: none;
+  touch-action: pan-y;
+}
+.vm-slider:has(> input[type='text']) { background: var(--vm-panel); cursor: text }
+.vm-slider > input[type='text'] {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 0;
+  height: auto;
+  padding: 0;
+  margin: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  text-align: right;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.vm-slider:has(> input:disabled) { opacity: .55; cursor: default; pointer-events: none }
+.vm-slider > input:disabled { cursor: default }
+.vm-slider > [hidden] { display: none !important }
+@media (pointer: coarse) {
+  .vm-slider > input[type='text'] { font-size: 16px }
+}
+
+.vm-slider > output { cursor: text }
+.vm-slider > .vm-unit { font-size: .88em; color: var(--vm-number) }
+.vm-slider:has([aria-invalid='true']) { outline-color: var(--vm-danger) }
+.vm-slider > input[aria-invalid='true'] { text-decoration: underline wavy var(--vm-danger) }
+/* Forced colors remove gradients. Keep the system-colored edge behind the
+   text and leave the root pseudo-elements available for Drip's hue strip. */
+@media (forced-colors: active) {
+  .vm-slider { border: 1px solid ButtonText; isolation: isolate }
+  .vm-slider:focus-within { outline-color: Highlight }
+  .vm-slider:not(:has(input[type='text'])) > .vm-caption::after {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset-block: 0;
+    left: clamp(4px, var(--value), 100% - 4px);
+    transform: translateX(-50%);
+    border-left: 2px solid ButtonText;
+    pointer-events: none;
+  }
+}

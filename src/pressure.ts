@@ -1,3 +1,4 @@
+import { trackpadForce } from '../vmkit/web/controls.ts'
 import { clamp } from './materials.ts'
 
 export type PressureMode = 'auto' | 'speed' | 'fixed'
@@ -225,7 +226,8 @@ export function listenForForce(el: HTMLElement, apply: (value: number, time: num
       WEBKIT_FORCE_AT_MOUSE_DOWN: number
       WEBKIT_FORCE_AT_FORCE_MOUSE_DOWN: number
     }
-    if (Number.isFinite(raw) && deep > click) apply(clamp((raw - click) / (deep - click)), e.timeStamp)
+    const value = trackpadForce(raw, click, deep)
+    if (value !== undefined) apply(value, e.timeStamp)
   }
   window.addEventListener('drip-force', native)
   if (!window.webkit?.messageHandlers?.save) {

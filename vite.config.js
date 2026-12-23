@@ -1,7 +1,6 @@
 import { defineConfig } from 'vite'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { writeWorker } from './vmkit/tools/offline.mjs'
 
 // An iPad on the LAN needs a trusted secure origin for WebGPU.
 const { DRIP_CERT, DRIP_KEY } = process.env
@@ -26,12 +25,7 @@ export default defineConfig({
         'install.png', 'studio.png', 'touch.png',
         ...Object.keys(bundle).filter(path => path.startsWith('assets/')).sort(),
       ]
-      const digest = data => createHash('sha256').update(data).digest('base64')
-      const manifest = files.map(file => [file, 'sha256-' + digest(readFileSync(join(dir, file)))])
-      const worker = readFileSync('src/offline-worker.js', 'utf8')
-      const version = digest(worker + JSON.stringify(manifest))
-      writeFileSync(join(dir, 'sw.js'),
-        'const version = ' + JSON.stringify(version) + '\nconst files = ' + JSON.stringify(manifest) + '\n' + worker)
+      writeWorker(dir, { name: 'sw.js', prefix: 'drip-offline:', files })
     },
   }],
   preview: { https },

@@ -1925,8 +1925,8 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
                 If two tabs edit the same painting, Drip keeps both copies. Use <b>Save project copy</b> for a backup.
               </p>
               <p>
-                Click or drag a slider to adjust it. Double-click or double-tap the number to type a value,
-                or the rest of the slider to reset it. In <b>Brush settings</b>, increase <b>Pulled string</b> to
+                Drag a slider to adjust it. Tap its number or press Enter to type a value.
+                Double-tap the filled bar or its track to reset it. In <b>Brush settings</b>, increase <b>Pulled string</b> to
                 smooth strokes or set it to zero for direct control.
               </p>
               <p>
