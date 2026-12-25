@@ -21,6 +21,21 @@ export function touchAxis(dx: number, dy: number, threshold = 8) {
   return Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
 }
 
+// Horizontal travel in pixels, at quarter speed while fine. Toggling mid-drag
+// continues from the current travel, without counting overshoot past the limits.
+export function fineTravel(x: number, fine: boolean, min: number, max: number) {
+  let travel = 0
+  return (next: number, nextFine: boolean) => {
+    if (nextFine !== fine) {
+      travel = Math.max(min, Math.min(max, travel))
+      fine = nextFine
+    }
+    travel += (next - x) * (fine ? .25 : 1)
+    x = next
+    return travel
+  }
+}
+
 // Call the result immediately before each real mutation, never on pointerdown.
 export function beginGesture(checkpoint?: () => void) {
   let pending = checkpoint

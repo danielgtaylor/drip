@@ -7,9 +7,12 @@ const urls = new Map(config.manifest.map(([file, integrity]) => [new URL(file, b
 async function prepare() {
   const cache = await caches.open(current)
   const saved = new Set((await cache.keys()).map(req => req.url))
-  if ([...urls.keys()].every(url => saved.has(url))) return
+  const missing = [...urls].filter(([url]) => !saved.has(url))
+  if (!missing.length) return
   // Atomic batch. A partial deployment must not replace the working version.
-  await cache.addAll(Array.from(urls, ([url, integrity]) => new Request(url, { cache: 'reload', integrity })))
+  // Revalidate with the server so unchanged files need no download. Integrity
+  // covers the bytes either way. Never copy from another version's cache.
+  await cache.addAll(missing.map(([url, integrity]) => new Request(url, { cache: 'no-cache', integrity })))
 }
 self.addEventListener('install', event => {
   event.waitUntil(prepare().then(() => config.immediate ? self.skipWaiting() : undefined))

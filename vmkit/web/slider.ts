@@ -1,4 +1,4 @@
-import { beginGesture, dragPointer, parameter, position, touchAxis, type Curve } from './controls.ts'
+import { beginGesture, dragPointer, fineTravel, parameter, position, touchAxis, type Curve } from './controls.ts'
 
 export interface SliderOptions {
   label: string
@@ -256,35 +256,42 @@ export function createSlider(options: SliderOptions, root = document.createEleme
     reset()
   }, { signal: listeners.signal })
   root.addEventListener('pointerdown', down => {
-    if (editor || input.disabled || dragging || !down.isPrimary || down.button !== 0 ||
+    // Secondary touches are welcome. A finger may hold a note or another slider.
+    if (editor || input.disabled || dragging || down.button !== 0 ||
         (down.ctrlKey && down.pointerType === 'mouse')) return
     down.preventDefault()
-    input.focus({ preventScroll: true })
     pointerType = down.pointerType
     interrupted = false
     const touch = pointerType !== 'mouse'
     const onNumber = down.clientX >= output.getBoundingClientRect().left - 4
-    if (!onNumber && tap && Math.abs(tap.x - down.clientX) <= (touch ? 16 : 8)) {
-      reset()
-      return
-    }
+    // The second press may still become a drag. Reset only if it lifts in place.
+    const again = !onNumber && !!tap && Math.abs(tap.x - down.clientX) <= (touch ? 16 : 8)
     tap?.cancel()
     const bounds = root.getBoundingClientRect()
     dragging = true
     dirty = false
     begin = beginGesture(o.before)
+    // A plain drag follows the pointer. Starting with Shift adjusts from the
+    // current value instead of jumping to the pointer first.
+    const fine = !touch && down.shiftKey
+    const origin = fine ? position(o.value, o.min, o.max, o.curve) : (down.clientX - bounds.left) / bounds.width
+    const travel = fineTravel(down.clientX, fine, -origin * bounds.width, (1 - origin) * bounds.width)
     let axis: 'x' | 'y' | undefined
     function scrub(dx: number, dy: number, event: PointerEvent) {
       if (interrupted || input.disabled || !root.isConnected) return
+      const moved = travel(event.clientX, !touch && event.shiftKey)
+      const decided = axis
       axis ??= touch ? touchAxis(dx, dy) : Math.abs(dx) > 2 ? 'x' : undefined
       if (axis === 'y' || (!axis && event.type !== 'pointerup')) return
-      const fraction = (event.clientX - bounds.left) / bounds.width
-      const raw = sliderValue(o, parameter(fraction, o.min, o.max, o.curve))
+      // A scroll never gets here, so it can't leave a slider focused.
+      if (!decided) input.focus({ preventScroll: true })
+      const raw = sliderValue(o, parameter(origin + moved / bounds.width, o.min, o.max, o.curve))
       const value = o.snap?.(raw) ?? raw
       if (axis) write(value)
       // A slow double-click on the number must never apply an accidental
       // maximum gain or brush size. A drag starting there still adjusts.
       else if (onNumber) typeValue()
+      else if (again) reset()
       else preview(event.clientX, value)
     }
     dragPointer(root, down, scrub, event => {
