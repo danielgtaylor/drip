@@ -275,7 +275,7 @@ export function paintOil(c: OilContact) {
         if (slot.set) slot.revision = stale
         continue
       }
-      const tile = layer.touch(key)
+      const tile = layer.sculpt(key, left, top, right, bottom)
       if (!tile.oil) c.bare?.add(key)
       if (c.original) {
         if (!original || c.sharedOriginal?.get(key) === original) {

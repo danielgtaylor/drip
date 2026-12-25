@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Layer, M, BOUND, OIL, W, R, B, G, METAL, offset } from '../src/paint.ts'
+import { Layer, Tile, M, BOUND, OIL, W, R, B, G, METAL, offset } from '../src/paint.ts'
 import { Stroke, Smoother } from '../src/brush.ts'
 import { residueProfile } from '../src/bristles.ts'
 import { defaultBrush, defaultLight, defaultWater } from '../src/materials.ts'
@@ -194,7 +194,7 @@ test('a moving film patches only its bounds and pending edits still match a full
   }
   line(l, { medium: 'oil', shape: 'knife', metallic: true, size: 32 }, 0, 32, 64, 32)
   line(l, dab, 23, 31, 40, 30)
-  assert.equal(check(), 4096)
+  check()
   l.step('cold', level)
   assert.ok(check() < 4096 && area > 0)
   l.step('cold', level)
@@ -209,6 +209,47 @@ test('a moving film patches only its bounds and pending edits still match a full
   check()
   invalidate(l, true)
   assert.equal(check({ ...defaultLight, x: 0.88 }), 4096)
+})
+
+test('an oil stroke relights everything its normals and shadows reach, and little else', () => {
+  const l = new Layer(192, 192)
+  const canvas = new Uint8ClampedArray(192 * 192 * 4)
+  let area = 0
+  const ctx = {
+    createImageData: () => ({ data: new Uint8ClampedArray(4096 * 4) }),
+    putImageData(img: ImageData, tx: number, ty: number, x = 0, y = 0, w = 64, h = 64) {
+      area += w * h
+      for (let row = y; row < y + h; row++) {
+        const i = (row * 64 + x) * 4
+        canvas.set(img.data.subarray(i, i + w * 4), ((ty + row) * 192 + tx + x) * 4)
+      }
+    },
+  } as unknown as CanvasRenderingContext2D
+  const full = new Uint8ClampedArray(4096 * 4), row = 64 * 4
+  const knife = { ...dab, medium: 'oil', shape: 'knife', thickness: 90, size: 30 } as const
+  // Marks beside a seam, on both sides of it, and across a corner.
+  const marks = [[knife, 74, 96], [knife, 118, 96], [{ ...knife, shape: 'round', size: 9 }, 96, 70], [knife, 126, 126]] as const
+  line(l, knife, 70, 70, 122, 122)
+  // A low lamp from every side.
+  for (const [x, y] of [[-0.54, -0.6], [0.9, 0], [-0.9, 0.1], [0, 0.9], [0.1, -0.9]]) {
+    const light = { ...defaultLight, x, y }
+    invalidate(l, true)
+    paintChanges(l, ctx, 'cold', light)
+    for (const [brush, u, v] of marks) {
+      line(l, brush, u, v, u + 4, v + 3)
+      area = 0
+      paintChanges(l, ctx, 'cold', light)
+      assert.ok(area > 0 && area < 4 * 4096)
+      for (let key = 0; key < 9; key++) {
+        const tx = (key % 3) * 64, ty = Math.floor(key / 3) * 64
+        renderTile(l, l.tiles.get(key) ?? new Tile(tx, ty), 'cold', light, full)
+        for (let r = 0; r < 64; r++) {
+          const i = ((ty + r) * 192 + tx) * 4
+          assert.deepEqual(canvas.subarray(i, i + row), full.subarray(r * row, (r + 1) * row))
+        }
+      }
+    }
+  }
 })
 
 test('a wash leaves nearby cast shadows alone unless the brush has changed the relief', () => {

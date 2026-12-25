@@ -481,10 +481,11 @@ export class Stroke {
         if ((tool === 'erase' || tool === 'lift' || setting) && !layer.tiles.has(key)) continue
         // A wash over impasto changes the film but leaves the underlying
         // relief and its shadow on surrounding tiles undisturbed.
-        const tile =
-          tool === 'erase' || scrape
-            ? layer.touch(key)
-            : layer.touch(key, 'film', filmMargins(left - tx, top - ty, right - tx, bottom - ty))
+        const tile = layer.touch(
+          key,
+          tool === 'erase' || scrape ? 'relief' : 'film',
+          filmMargins(left - tx, top - ty, right - tx, bottom - ty),
+        )
         const a = tile.data
         let original = this.original?.get(key)
         if (original && this.sharedOriginal?.get(key) === original) {

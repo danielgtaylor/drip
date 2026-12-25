@@ -125,6 +125,9 @@ export class Layer {
   // While water moves, the oil underneath it can cast the same shadow
   // for hundreds of frames. Shadow masks are immutable and never part of undo.
   shadows = new Map<number, { x: number; y: number; depth: number; mask: Float32Array }>()
+  // Oil from the first brushes has no body. Set once any has been lit: a
+  // body added later changes the light on its whole tile and those around it.
+  thin = false
   active = new Set<number>()
   runs: Run[] = []
   phase = 0
@@ -161,6 +164,7 @@ export class Layer {
     copy.tiles = new Map(this.tiles)
     copy.active = new Set(this.active)
     copy.shadows = new Map(this.shadows)
+    copy.thin = this.thin
     copy.source = this
     return copy
   }
@@ -195,6 +199,14 @@ export class Layer {
     this.invalidate(key, margins)
     if (edit === 'relief' || (edit === 'film' && !this.direct.has(key))) this.direct.set(key, edit)
     return tile
+  }
+
+  // Touch a tile to change its relief inside one part of the painting, so
+  // that only the paint around it needs new light.
+  sculpt(key: number, left: number, top: number, right: number, bottom: number) {
+    const x = (key % this.cols) * SIDE,
+      y = Math.floor(key / this.cols) * SIDE
+    return this.touch(key, 'relief', filmMargins(left - x, top - y, right - x, bottom - y))
   }
 
   // A cast shadow can reach bare paper outside the sparse paint map.

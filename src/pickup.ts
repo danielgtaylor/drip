@@ -115,7 +115,7 @@ export class PickupTip {
       if (!hit) continue
       if (field) field.set(bed)
       else this.bed.set(key, bed.slice())
-      const tile = layer.touch(key)
+      const tile = layer.sculpt(key, left, top, right, bottom)
       commitOil(slot, tile, hit, true, lo, hi)
       // Only film contacts leave the kernel. The ordinary mixed media
       // code displaces mobile water and seals or exposes trapped pigment.

@@ -102,6 +102,7 @@ function shadeTile(
   // tile. Gather the full border only when tracing new shadows.
   const raised = relief > 0 && heightField(layer, t, shadows && !reuse ? pad : 3)
   const cast = raised && shadows
+  if (raised === 1 || (t.oil && !t.body)) layer.thin = true
   if (cast) {
     // A first dab can touch just a corner of a tile. Trace its entire
     // shadow once so later dabs or spreading water can reuse any part.
@@ -139,6 +140,32 @@ function shadeTile(
 export function renderTile(layer: Layer, t: Tile, id: Paper, light: Light, pixels: Uint8ClampedArray) {
   shadeTile(layer, t, id, light, 0, 0, SIDE, SIDE)
   pixels.set(pixelBytes)
+}
+
+// New relief changes the normals beside it and the shadow it casts, which
+// falls away from the lamp. Redraw only that much of the tiles around it.
+function relight(layer: Layer, key: number, light: Light, margins: number) {
+  if (layer.thin) return layer.markShadows(key)
+  const tile = layer.tiles.get(key)!
+  // The two halves of the light in shadows() lean slightly to each side.
+  const radius = Math.hypot(light.x, light.y) || 1
+  const reach = (along: number, across: number) =>
+    Math.max(4, Math.min(pad, Math.ceil((pad * (along + 0.093 * Math.abs(across))) / radius)))
+  const left = (margins & 15) * 4 - reach(light.x, light.y),
+    top = ((margins >> 4) & 15) * 4 - reach(light.y, light.x),
+    right = SIDE - ((margins >> 8) & 15) * 4 + reach(-light.x, light.y),
+    bottom = SIDE - (margins >> 12) * 4 + reach(-light.y, light.x)
+  for (let y = Math.max(0, tile.y + top) & ~63; y < Math.min(layer.height, tile.y + bottom); y += SIDE)
+    for (let x = Math.max(0, tile.x + left) & ~63; x < Math.min(layer.width, tile.x + right); x += SIDE) {
+      const k = layer.key(x, y), dx = x - tile.x, dy = y - tile.y
+      const margin = (distance: number) => Math.max(0, distance) >> 2
+      layer.shadows.delete(k)
+      layer.invalidate(
+        k,
+        margin(left - dx) | (margin(top - dy) << 4) |
+          (margin(SIDE + dx - right) << 8) | (margin(SIDE + dy - bottom) << 12),
+      )
+    }
 }
 
 export function invalidate(layer: Layer, raisedOnly = false) {
@@ -215,8 +242,11 @@ export function paintChanges(
       guide(tile, key)
     }
   }
+  // Relighting widens the margins of its neighbors, so read them all first.
+  const edits: [key: number, margins: number][] = []
   for (const [key, edit] of layer.direct)
-    if (edit === 'relief' && layer.tiles.get(key)?.oil) layer.markShadows(key)
+    if (edit === 'relief' && layer.tiles.get(key)?.oil) edits.push([key, layer.margins[key]])
+  for (const [key, margins] of edits) relight(layer, key, light, margins)
   for (const key of layer.direct.keys()) {
     if (layer.changed.delete(key)) paint(key)
   }

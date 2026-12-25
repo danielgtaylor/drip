@@ -130,7 +130,7 @@ export class OilDrag {
           slot.ptr, contacts, count, +!!prev?.ground, +!!original, +!!(prev?.stain || prev?.intercoat),
         )
         if (!hit) continue
-        const tile = layer.touch(key)
+        const tile = layer.sculpt(key, x0, y0, x1, y1)
         bare?.delete(key)
         commitOil(slot, tile, hit, true, lo, hi)
         for (let k = 0; k < (hit >> 2) * 4; k += 4)

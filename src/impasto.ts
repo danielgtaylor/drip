@@ -21,6 +21,7 @@ const smooth = (v: number) => {
 }
 const peak = (v: number) => Math.exp(-v * v)
 const bands = 128
+type Area = [left: number, top: number, right: number, bottom: number]
 type Section = Point & { dx: number; dy: number; radius: number; roll: number }
 
 // Shared by the blade guide and contact solver. Tilt along the stroke
@@ -67,6 +68,9 @@ export class Impasto {
   private lastCells = new Float32Array(8192)
   private lastCount = 0
   private tiles = new Map<number, Tile>()
+  // The parts of the painting that this strip and the last one cover.
+  private area: Area = [0, 0, 0, 0]
+  private lastArea: Area = [0, 0, 0, 0]
   residue?: Residue
 
   constructor(layer: Layer, brush: Brush, seed: number, ink: Residue, paper: Paper, stain?: Residue) {
@@ -244,6 +248,7 @@ export class Impasto {
     const right = Math.min(this.layer.width, Math.ceil(Math.max(a.x + ax, x0 + ax, b.x + bx)))
     const top = Math.max(0, Math.floor(Math.min(a.y - ay, y0 - ay, b.y - by)))
     const bottom = Math.min(this.layer.height, Math.ceil(Math.max(a.y + ay, y0 + ay, b.y + by)))
+    this.area = [left, top, right, bottom]
     const depth = ((0.14 + brush.thickness * 0.059) * brush.load) / 100
     const mouth = blade === 'square' || blade === 'comb' ? 0.035 : blade === 'flex' ? 0.73 : 0.56
     const phase = this.phase
@@ -398,6 +403,7 @@ export class Impasto {
         right = Math.min(this.layer.width, Math.ceil(cx + span))
       const top = Math.max(0, Math.floor(cy - span)),
         bottom = Math.min(this.layer.height, Math.ceil(cy + span))
+      this.area = [left, top, right, bottom]
       const trace = clamp((dx * d) / radius + this.random() * 0.48 - 0.24, -1, 1)
       for (let y = top; y < bottom; y++)
         for (let x = left; x < right; x++) {
@@ -420,6 +426,14 @@ export class Impasto {
     }
   }
 
+  // Leveling the bed can still edit the strip before this one.
+  private touch(key: number) {
+    const [left, top, right, bottom] = this.area
+    if (!this.lastCount) return this.layer.sculpt(key, left, top, right, bottom)
+    const [a, b, c, d] = this.lastArea
+    return this.layer.sculpt(key, Math.min(left, a), Math.min(top, b), Math.max(right, c), Math.max(bottom, d))
+  }
+
   // Gather before editing. Flatten mobile paint into a common bed and
   // return the displaced volume along the loaded lip. The new paint has
   // a separate budget, so planing cannot refill a depleted knife.
@@ -437,7 +451,7 @@ export class Impasto {
     const key = this.layer.key(x, y)
     let tile = this.tiles.get(key)
     if (!tile) {
-      tile = this.layer.touch(key)
+      tile = this.touch(key)
       tile.oil ??= new Float32Array(N * 4)
       tile.body ??= new Uint16Array(N)
       this.tiles.set(key, tile)
@@ -518,7 +532,7 @@ export class Impasto {
         key = this.layer.key(x, y)
       let tile = this.tiles.get(key)
       if (!tile) {
-        tile = this.layer.touch(key)
+        tile = this.touch(key)
         this.tiles.set(key, tile)
       }
       const idx = offset(x, y) + OIL
@@ -638,6 +652,7 @@ export class Impasto {
       const reuse = this.lastCells
       this.lastCells = this.cells
       this.cells = reuse
+      this.lastArea = this.area
       this.lastCount = this.count
       this.lastRow = this.highest / 2 - 1
       this.lastMass = this.rows[this.highest - 2]
