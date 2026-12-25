@@ -24,9 +24,10 @@
         for (let i = 0; i < (left ?? right)?.length; i++)
           if ((left?.[i] ?? 0) !== (right?.[i] ?? 0)) cells++
       }
-    check(!cells, `${cells} values differ between live and replay`)
+    check(!cells, `${cells} values differ`)
   }
 
+  let sealed = 0
   async function session(ps, seed, tilts) {
     const studio = new Studio({ name: 'Replay', width: 320, height: 256, paper: 'cold', sample: false })
     const live = studio.live = controller(studio, ps, () => {})
@@ -51,8 +52,14 @@
           await live.draw({ x: 50 + j * 31, y: 60 + i * 32 + 19 * Math.sin(j), pressure: .8 }, performance.now())
         await live.finish()
       }
+      const copy = ({ phase, runs, tiles }) => ({
+        phase, runs: structuredClone(runs), tiles: new Map(Array.from(tiles, ([key, tile]) => [key, tile.clone()])),
+      })
+      const before = []
       for (const [i, tilt] of tilts.entries()) {
         studio.tilt = tilt
+        await live.sync()
+        before.push(copy(studio.current.layer))
         await stroke(i)
         for (let n = 0; n < 21; n++) check(await step(), 'The wash dried too soon')
         if (i === tilts.length - 1) break
@@ -80,6 +87,17 @@
       })
       check(accelerated, 'GPU replay unavailable')
       compare(studio.current.layer, replayed.current.layer)
+      // Undo and Redo swap only the values that each stroke changed.
+      const end = copy(studio.current.layer)
+      for (const state of before.reverse()) {
+        await live.undo()
+        if (studio.future.at(-1).film?.partial) sealed++
+        await live.sync()
+        compare(state, studio.current.layer)
+      }
+      for (const _ of before) await live.redo()
+      await live.sync()
+      compare(end, studio.current.layer)
     } finally { live.close() }
   }
 
@@ -90,6 +108,7 @@
     await session(ps, 410, [level, level])
     await session(ps, 733, [down, diagonal])
     await session(ps, 958, [diagonal, level, diagonal])
+    check(sealed, 'Every Undo restored a whole film')
   }
   const status = document.querySelector('p')
   run().then(() => status.textContent = 'Passed', error => {
