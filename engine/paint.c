@@ -3,14 +3,17 @@
 #include <wasm_simd128.h>
 #define API(name) __attribute__((export_name(#name)))
 typedef float Color __attribute__((vector_size(16)));
+// All the lanes of a Samples value are the same quantity at four places,
+// unlike the RGB lanes of a Color.
+typedef Color Samples;
+typedef int Indices __attribute__((vector_size(16)));
 typedef struct {
     float w, m;
     float r, g, b, metal;
     float bound, oil;
 } Cell;
 typedef struct {
-    float water, mass;
-    float r, g, b, metal;
+    Samples w, m, r, g, b, metal;
 } Flux;
 enum { N = 64 * 64, SIDE = 64, FIELD = 512 * 512 };
 typedef unsigned long long FilmRow;
@@ -20,14 +23,14 @@ typedef struct {
     unsigned char traps[N];
     // Receipts for faces between tiles. Tiles are processed in reading
     // order, and only faces to the east and south are evaluated.
-    Flux top[SIDE], left[SIDE];
-    unsigned short connected[SIDE]; // uninterrupted wet or damp pixels, across tiles
+    Flux flux[SIDE / 4];
+    Indices connected[SIDE / 4]; // uninterrupted wet or damp pixels, across tiles
     // One bit per pixel wet at the start of a gravity step. A freshly
     // wetted edge cannot conduct a second, longer jump on the same tick.
     FilmRow film[SIDE];
 } Block;
 static float relief[FIELD], basin[FIELD], mottling[FIELD], reflectance[8192];
-static float wind[N * 2], summary[8 * 8 * 2], oils[N * 4];
+static float wind[N * 2], gust[N], summary[8 * 8 * 2], oils[N * 4];
 static Block *slots[4096];
 static unsigned flags[4096];
 enum { PAD = 32, PITCH = SIDE + 2 * PAD };
@@ -45,9 +48,15 @@ static inline float sat(float x) { return min(1, max(0, x)); }
 static inline float absf(float x) { return __builtin_fabsf(x); }
 static inline unsigned tex(int x, int y) { return (x & 511) + ((y & 511) << 9); }
 static inline Color rgbm(const Cell *c) { return (Color)wasm_v128_load(&c->r); }
-static inline Color dyes(const Flux *f) { return (Color)wasm_v128_load(&f->r); }
 static inline void set(void *ptr, Color value) { wasm_v128_store(ptr, (v128_t)value); }
 static inline Color scale(Color c, float k) { return c * (Color){k, k, k, k}; }
+static inline Samples four(float x) { return (Samples)wasm_f32x4_splat(x); }
+static inline Samples read4(const float *a) { return (Samples)wasm_v128_load(a); }
+static inline Samples lower(Samples a, Samples b) { return (Samples)wasm_f32x4_pmin((v128_t)a, (v128_t)b); }
+static inline Samples upper(Samples a, Samples b) { return (Samples)wasm_f32x4_pmax((v128_t)a, (v128_t)b); }
+static inline Samples sat4(Samples v) { return upper(four(0), lower(four(1), v)); }
+static inline Samples mask4(Samples v, v128_t mask) { return (Samples)wasm_v128_and((v128_t)v, mask); }
+static inline v128_t above(Samples v, float n) { return wasm_f32x4_gt((v128_t)v, wasm_f32x4_splat(n)); }
 
 API(buffer) void *buffer(int n) {
     void *table[] = {relief, basin, mottling, reflectance, wind,   summary, oils,        paint,
@@ -67,423 +76,12 @@ API(fibers) void fibers(void) {
     }
 }
 
-// Signed water and pigment flux per shared face. Water moves down a
-// hydraulic gradient. As a film thins, pinning arrests the contact line
-// and faster evaporation at that line draws suspended color into the rim.
-static __attribute__((always_inline)) inline void face(const Cell *a, const Cell *b, Flux *ca, Flux *cb,
-                                                       float drive, float spread, float terrain,
-                                                       float oilSlope, int oily, unsigned h, unsigned j,
-                                                       float tooth, float mobility, float edge) {
-    float wa = a->w, wb = b->w;
-    if (wa + wb < 0.00001f) return;
-    float low = min(wa, wb), high = max(wa, wb);
-    float pressure = (wa - wb) + terrain * min(0.16f, low * 0.8f);
-    float grav = drive * sat((high - 0.16f) * 0.85f);
-    // Bulk drainage already carries deep water. Limit the local push on
-    // paper so an uphill pressure gradient can spread a backed-up lip.
-    float sourceFilm = grav > 0 ? wa : wb;
-    float push = grav * (oily ? sourceFilm : min(1.7f, sourceFilm));
-    float flux = pressure * spread + push;
-    float mobilityA = 1, mobilityB = 1;
-    if (oily) {
-        // A thin film retracts into drops on oily peaks. A deep pool
-        // overtops the same ridges. The lip repels but never blocks water.
-        float step = a->oil - b->oil;
-        float driveOil = oilSlope + 0.42f * step;
-        float onOil = sat(min(a->oil, b->oil) * 7);
-        // A deep, connected pool levels its free surface, even over
-        // combed oil. Only expose the fine texture and dewetting forces
-        // as the film thins. Otherwise a level pool breaks into glitter.
-        float submerged = onOil * sat((wa + wb - 0.74f) * 0.82f);
-        float beading = pressure * spread * (1 - onOil * (0.60f + 0.52f * sat(1 - high * 0.58f))) +
-                        sat(0.55f * high) * max(-0.18f, min(0.18f, driveOil));
-        flux = push + (1 - submerged) * beading + submerged * (wa - wb + step) * 0.138f;
-        // Compare free surface heights. A shallow wash cannot climb an
-        // exposed ledge, but the water backing up behind it eventually can.
-        if (flux * step < 0 && absf(step) > 0.35f) {
-            float source = flux > 0 ? wa : wb;
-            flux *= sat((source - absf(step) * 0.85f) * 2.2f);
-        }
-        if (low < 0.03f && high < 1.35f && absf(grav) < 0.1f) flux *= sat(low * 33.4f + high * 0.075f);
-        if (a->oil > 0.025f) mobilityA = 1.34f;
-        if (b->oil > 0.025f) mobilityB = 1.34f;
-    }
-    float from = flux > 0 ? wa : wb;
-    float limit = from * (0.114f + (flux * drive > 0 ? absf(drive) * 0.31f : 0));
-    flux = max(-limit, min(limit, flux));
-    if (low < 0.065f && !oily) {
-        unsigned dry = wa > wb ? j : h;
-        // Fronts finger along connected low fibres. A coarse patch sets
-        // the lobe, finer grain breaks its rim. A flooded film smooths out.
-        float channel = 0.86f * patch[dry] + 0.42f * basin[dry];
-        float resist = tooth * (0.32f * relief[dry] + channel);
-        float invade = sat((high - 0.35f - resist) * 1.6f) * sat(0.62f - 1.18f * resist);
-        flux *= max(low * 15.38f, invade);
-    }
-    ca->water -= flux;
-    cb->water += flux;
-    if (a->m + b->m < 1e-8f) return;
-
-    // Counterflow in a connected wet film diffuses pigment even on a
-    // level canvas. Only unbound color travels, including metallic flakes.
-    // At the pinned boundary, replenishment in the surface film carries
-    // particles faster than the depth-averaged water flux. As the wet
-    // front recedes they stop diffusing back into the interior.
-    float rim = oily ? 0 : sat(1 - low * 1.55f) * sat(low * 27);
-    float D = mobility * (0.038f + 0.043f * sat(low - 0.18f) * (1 - oily)) * min(1, low * 4) *
-              (1 - min(0.91f, 0.52f * edge) * rim);
-    if (oily) {
-        // Two wet cells on either side of a tall knife edge may have no
-        // common water column. Pigment can spill down the step with the
-        // falling film, but diffuses up it only once the films connect.
-        float overlap = min(a->oil + wa, b->oil + wb) - max(a->oil, b->oil);
-        D *= (0.15f + 0.85f * sat(low * 0.97f)) * sat(overlap * 4);
-    }
-    float adv = absf(flux) / (from + 0.0001f);
-    if (rim > 0 && flux * pressure > 0) adv += edge * rim * 0.80f * max(0, absf(pressure) - 0.012f);
-    float outA = min(0.115f + max(0, drive) * 0.31f, (D + (flux > 0 ? adv : 0)) * mobilityA);
-    float outB = min(0.115f + max(0, -drive) * 0.31f, (D + (flux < 0 ? adv : 0)) * mobilityB);
-    float left = outA * max(0, a->m - a->bound);
-    float right = outB * max(0, b->m - b->bound);
-    float mass = left - right;
-    Color dye = scale(rgbm(a), left / max(a->m, 1e-12f)) - scale(rgbm(b), right / max(b->m, 1e-12f));
-    ca->mass -= mass;
-    cb->mass += mass;
-    set(&ca->r, dyes(ca) - dye);
-    set(&cb->r, dyes(cb) + dye);
-}
-
-static __attribute__((always_inline)) inline void exchange(int raised, Cell *a, Cell *b, Flux *ca, Flux *cb,
-                                                           float drive, float spread, unsigned h,
-                                                           unsigned j, float tooth, float mobility,
-                                                           float edge) {
-    if (a->w + b->w == 0 || a->bound < 0 || b->bound < 0) return;
-    int oil = raised && a->oil + b->oil > 0.025f;
-    float terrain = (relief[h] - relief[j]) * tooth;
-    float slope = oil ? 0.20f * (basin[h] - basin[j]) + 0.018f * terrain : 0;
-    face(a, b, ca, cb, drive, spread, terrain, slope, oil, h, j, tooth, mobility, edge);
-}
-
-// Dispersion inside a connected wet film is much faster than wicking
-// across its contact line. Exchange unbound pigment with an earlier
-// sample along the current sweep. The path length resets on dry paper
-// and on oil. Alternating distances prevent a lattice of repeated marks.
 static inline Cell *at(int x, int y, int cols) {
     Block *b = slots[(y >> 6) * cols + (x >> 6)];
     return b ? b->cell + ((y & 63) << 6) + (x & 63) : 0;
 }
 
-static inline void bloom(Cell *a, Cell *b, float dampA, float dampB, float strength, float edge, int moving, float channel) {
-    float low = min(a->w, b->w);
-    float difference = a->w - b->w;
-    float left, right;
-    if (moving) {
-        // Downhill transport moves the water. Exchange just the suspended
-        // fraction here, fading to zero before either end of the path dries.
-        if (low < 0.10f || a->m + b->m < 1e-7f) return;
-        left = right = strength * sat((low - 0.1f) * 2.3f);
-    } else if (low > 1.08f) {
-        // Completely flooded paper. Equalize the film and diffuse the
-        // color, with a slight outward bias along the pressure gradient.
-        float water = strength * 0.28f * difference;
-        a->w -= water;
-        b->w += water;
-        if (a->m + b->m < 1e-7f) return;
-        float drift = strength * max(-0.32f, min(0.32f, difference * 0.087f));
-        left = strength + drift;
-        right = strength - drift;
-    } else {
-        // A film can still feed a backrun through damp fibers after the
-        // surface sheen has disappeared. Dry gaps break the path in solve().
-        float high = max(a->w, b->w);
-        if (high < 0.045f) return;
-        float damp = sat(((difference > 0 ? dampB : dampA) - 0.18f) * 1.8f);
-        float path = max(sat(low * 1.3f), damp * 0.72f);
-        float pulse = sat((absf(difference) - 0.045f) * 1.35f) * sat(1.15f - low);
-        // When fresh water meets a partially dried stain, local suction
-        // drives lobes out into damp paper. Limit the pressure impulse so
-        // neither the liquid nor its pigment can overdraw the source.
-        float suction = damp * sat(absf(difference) * 4) * sat(1 - 2 * low);
-        float flow = 0.28f + 0.22f * pulse + suction * (0.38f + 1.28f * channel);
-        float water = strength * path * min(1.16f, max(0.045f, flow)) * difference;
-        a->w -= water;
-        b->w += water;
-        if (a->m + b->m < 1e-7f) return;
-        // Only arrival of fresh liquid can lift a stain. Carry the mobile
-        // fraction outward, then let diffusion resume as pressure falls.
-        if (low < 0.22f) {
-            float lift = (1.98f - 9 * low) * damp * water * (1 + 0.32f * suction);
-            if (difference > 0) b->bound *= 1 - sat(lift);
-            else a->bound *= 1 - sat(-lift);
-        }
-        float carry = water * (1 + (0.8f + 0.9f * edge) * pulse) / (high + 0.035f);
-        float mix = strength * sat((low - 0.1f) * 1.04f) * (1 - 0.86f * pulse);
-        left = min(0.94f, mix + max(0, carry));
-        right = min(0.94f, mix - min(0, carry));
-    }
-    left *= max(0, a->m - a->bound);
-    right *= max(0, b->m - b->bound);
-    Color dye = scale(rgbm(a), left / max(a->m, 1e-12f)) - scale(rgbm(b), right / max(b->m, 1e-12f));
-    a->m += right - left;
-    b->m += left - right;
-    set(&a->r, rgbm(a) - dye);
-    set(&b->r, rgbm(b) + dye);
-}
-
-// A contact line pins to a step, but a convex crown between two
-// oil-filled grooves sheds dilute color in both directions. Concentrated
-// paint leaves more behind, even at the same film depth. This returns
-// a floor on bound mass, never new pigment. The dryer uses it too.
-API(pinOil) float pinOil(float left, float height, float right, float mass, float film, unsigned h) {
-    float a = height - left, b = height - right;
-    float lip = sat((max(absf(a), absf(b)) - 0.14f) * 1.6f);
-    if (lip > 0 && a + b > 0.1f && min(left, right) > 0.025f) {
-        float crown = sat((a + b - 0.1f) * 1.25f);
-        float solids = sat(mass / (film + 0.32f));
-        lip *= 1 - crown * (0.96f - 0.65f * solids * solids);
-    }
-    float grip = (0.012f + 0.52f * lip) * (1 + 0.32f * patch[h] - 0.14f * basin[h]);
-    if (film > 1.35f) grip /= 1 + (film - 1.35f) * 0.58f;
-    return min(mass, 1.35f) * sat(grip);
-}
-
-static inline v128_t water4(const Cell *a) {
-    return wasm_f32x4_make(a[0].w, a[1].w, a[2].w, a[3].w);
-}
-
-// One rolling row of fluxes per tile. No full-size scratch textures,
-// neighbor lookups in JS, or order-dependent in-place advection.
-static __attribute__((always_inline)) inline int
-solve(int axis, int raised, Block *block, Block *right, Block *below, int x0, int y0, int width, int height,
-      float gx, float gy, float absorb, float spread, float tooth, int blowing, int granulating, int phase,
-      int cols, float diffusion, float mobility, float edge, float drying) {
-    diffusion *= mobility;
-
-    // Once gravity dominates, sample fewer, longer connected paths.
-    // The paper noise chooses different sites on each axis without
-    // imprinting a regular raster. Keep this in sync with flow.wgsl.
-    int moving = gx * gx + gy * gy > 0.0027f;
-    int distance = moving ? 13 : phase < 2 ? 6 : 9;
-    __builtin_memset(summary, 0, sizeof(summary));
-    unsigned active = 0;
-    FilmRow rows = 0, columns = 0;
-    for (int y = 0; y < height; y++) {
-        Flux incoming = block->left[y];
-        int run = block->connected[y];
-        FilmRow filmRow = 0;
-        for (int x = 0; x < width; x++) {
-            int i = y * 64 + x;
-            Cell *c = &block->cell[i];
-            Flux *above = &block->top[x];
-            // Include the next face and incoming flux before skipping
-            // dry cells. A dry gap must break every connected bloom path.
-            if (!blowing && !c->w && x + 4 < width &&
-                !wasm_v128_any_true(wasm_v128_or(water4(c), wasm_v128_load(block->damp + i)))) {
-                if (axis) {
-                    if (y + 1 < height && !wasm_v128_any_true(water4(c + SIDE)) &&
-                        !wasm_v128_any_true(wasm_v128_or(
-                            wasm_v128_or(wasm_v128_load64_zero(above), wasm_v128_load64_zero(above+1)),
-                            wasm_v128_or(wasm_v128_load64_zero(above+2), wasm_v128_load64_zero(above+3))))) {
-                        __builtin_memset(above, 0, 4 * sizeof(Flux));
-                        __builtin_memset(block->connected + x, 0, 4 * sizeof(unsigned short));
-                        x += 3;
-                        continue;
-                    }
-                } else if (!c[4].w && !incoming.water && !incoming.mass) {
-                    incoming = (Flux){0};
-                    run = 0;
-                    x += 3;
-                    continue;
-                }
-            }
-            // Alternate coordinate directions. Each face integrates two
-            // ticks of capillary transport, evaporation still runs every tick.
-            if (axis) incoming = *above;
-            Flux outgoing = {0};
-            float w = c->w, total = c->m;
-            float vx = gx, vy = gy;
-            if (blowing) {
-                vx += wind[2 * i];
-                vy += wind[2 * i + 1];
-                float norm = max(1, (absf(vx) + absf(vy)) / 0.42f);
-                vx /= norm;
-                vy /= norm;
-                wind[2 * i] *= 0.91f;
-                wind[2 * i + 1] *= 0.91f;
-                if (absf(wind[2 * i]) + absf(wind[2 * i + 1]) > 0.005f) active |= 32;
-            }
-            unsigned h = tex(x + x0, y + y0);
-            Cell *e = x < 63 ? c + 1 : right ? right->cell + y * 64 : 0;
-            Cell *s = y < 63 ? c + 64 : below ? below->cell + x : 0;
-            if (!axis && e && (x + 1 < width || right))
-                exchange(raised, c, e, &incoming, &outgoing, vx, spread, h, tex(x + x0 + 1, y + y0), tooth,
-                         mobility, edge);
-            if (axis && s && (y + 1 < height || below))
-                exchange(raised, c, s, &incoming, &outgoing, vy, spread, h, tex(x + x0, y + y0 + 1), tooth,
-                         mobility, edge);
-            if (w > 0 || incoming.water != 0 || incoming.mass != 0) {
-                active |= 128;
-                rows |= 1ULL << y;
-                columns |= 1ULL << x;
-                incoming.water *= 2;
-                float film = max(0, w + incoming.water);
-                float mass = max(0, total + 2 * incoming.mass);
-                int oil = raised && c->oil > 0.025f;
-                float damp = block->damp[i];
-                float thin = sat(1 - film * 3.25f);
-                float hollow = sat(0.48f - relief[h] * tooth * 0.54f);
-                // Dry paper wicks quickly at first. Once saturated the
-                // wash levels, then the exposed film and fibers dry in turn.
-                float wick = oil ? 0
-                                 : min(film, absorb * (1 - damp) * (0.008f - 0.003f * thin) *
-                                                 (0.8f + 0.4f * hollow));
-                damp = sat(damp + wick * 3.8f - 0.006f * absorb * drying);
-                block->damp[i] = damp;
-                float evap = oil ? 0.008f + 0.005f * film + 0.006f * thin : 0.0034f + thin * thin * 0.0024f;
-                float remain = max(0, film - wick - evap * drying);
-                float bound = c->bound;
-                if (incoming.water > 0.0f && w < 0.14f)
-                    bound *= 1 - sat(incoming.water * (oil ? 1.2f : 0.58f + 0.55f * damp));
-                if (oil && mass > bound) {
-                    // Read the immutable height across this sweep. No
-                    // extra channels in the common paper-only flux.
-                    const Cell *prev = axis ? (y ? c - SIDE : y0 ? at(x0 + x, y0 - 1, cols) : 0)
-                                            : (x ? c - 1 : x0 ? at(x0 - 1, y0 + y, cols) : 0);
-                    const Cell *next = axis ? (y + 1 < height || below ? s : 0)
-                                            : (x + 1 < width || right ? e : 0);
-                    bound = max(bound, pinOil(prev ? prev->oil : c->oil, c->oil,
-                                              next ? next->oil : c->oil, mass, film, h));
-                }
-                // Coarse particles are caught by the same clusters during drying
-                // that trapped the first pigment on contact with the brush.
-                float catchment = granulating ? block->traps[i] * (1.f / 255) : 0;
-                float settle = oil ? 0.0002f
-                                   : absorb * (0.00025f + 0.0009f * hollow * hollow * hollow +
-                                               0.0072f * catchment + 0.013f * edge * thin * thin * thin);
-                bound += (mass - bound) * sat((settle + 0.16f * wick) / (film + 0.045f));
-                if (remain < 0.0001f) {
-                    remain = 0;
-                    bound = mass;
-                }
-                c->w = remain;
-                c->bound = min(mass, bound);
-                c->m = mass;
-                set(&c->r, rgbm(c) + scale(dyes(&incoming), 2));
-                if (remain > 0 || damp > 0) active |= 16;
-                if (c->metal > 0) active |= 64;
-                if (remain > 0.29f) active |= 256;
-                if (remain > 0 && (gx != 0 || gy != 0)) {
-                    filmRow |= (FilmRow)(w >= 0.015f && remain >= 0.015f) << x;
-                    int k = ((y >> 3) * 8 + (x >> 3)) * 2;
-                    summary[k] += remain;
-                    summary[k + 1] += mass - bound;
-                }
-            } else if (block->damp[i] > 0) {
-                // With no surface film or incoming flux, the pigment is
-                // fixed and only the moisture in the paper evaporates.
-                float damp = max(0, block->damp[i] - 0.006f * absorb * drying);
-                block->damp[i] = damp;
-                c->bound = total;
-                active |= 128;
-                if (damp > 0) active |= 16;
-                rows |= 1ULL << y;
-                columns |= 1ULL << x;
-            }
-            if (diffusion > 0) {
-                if (axis) run = block->connected[x];
-                int connected = (c->w > 0.12f || block->damp[i] > 0.2f) && (!raised || c->oil < 0.025f);
-                run = connected ? run + 1 : 0;
-                int reach = distance + reachShift[h];
-                if (reach < 3) reach = 3;
-                if (run > reach && (!moving || (axis ? -mottling[h] : mottling[h]) > 0.36f)) {
-                    Block *previous = block;
-                    int stride = axis ? SIDE : 1;
-                    int j = i - stride * reach;
-                    int key = 0;
-                    if ((axis ? y : x) < reach) {
-                        key = (y0 >> 6) * cols + (x0 >> 6) - (axis ? cols : 1);
-                        previous = slots[key];
-                        j += stride * SIDE;
-                    }
-                    Cell *other = &previous->cell[j];
-                    if (c->w + other->w > 0) {
-                        float mixing = min(0.38f, max(0, diffusion * conductance[h]));
-                        bloom(c, other, block->damp[i], previous->damp[j], mixing, edge, moving,
-                              tooth * (patch[h] - 0.42f * relief[h]));
-                        if (c->metal > 0) active |= 64;
-                        if (other->metal > 0 && previous != block) flags[key] |= 64;
-                    }
-                }
-                if (axis) block->connected[x] = run;
-            }
-            if (axis)
-                *above = outgoing;
-            else
-                incoming = outgoing;
-        }
-        block->film[y] = filmRow;
-        if (!axis && right) {
-            right->left[y] = incoming;
-            right->connected[y] = run;
-        }
-    }
-    if (axis && below) {
-        __builtin_memcpy(below->top, block->top, sizeof(block->top));
-        __builtin_memcpy(below->connected, block->connected, sizeof(block->connected));
-    }
-    // The four high nibbles are the unchanged margins, in groups of
-    // four pixels. Include cells drying on this tick and first contact
-    // from the previous tile. A zero rectangle code means full redraw.
-    if (rows) {
-        // Include damp edges. A later tile can feed them during bloom.
-        active |= (columns & 1) | ((rows & 1) << 1) | ((columns >> 63) << 2) | ((rows >> 63) << 3);
-        active |= (unsigned)(__builtin_ctzll(columns) >> 2) << 16;
-        active |= (unsigned)(__builtin_ctzll(rows) >> 2) << 20;
-        active |= (unsigned)(__builtin_clzll(columns) >> 2) << 24;
-        active |= (unsigned)(__builtin_clzll(rows) >> 2) << 28;
-    }
-    return active;
-}
-
-// Specialize the common gravity sweep. The paper-only path can
-// omit oil, wind and the per-pixel axis branch.
-API(flow)
-int flow(Block *block, Block *right, Block *below, int x0, int y0, int width, int height, float gx,
-         float gy, float absorb, float spread, float tooth, int blowing, int granulating, int phase,
-         int cols, float diffusion, float mobility, float edge, float drying, int raised) {
-    if (!blowing && !raised && gx == 0 && gy == 0) {
-        if (phase & 1)
-            return solve(1, 0, block, right, below, x0, y0, width, height, 0, 0, absorb, spread, tooth, 0,
-                         granulating, phase, cols, diffusion, mobility, edge, drying);
-        return solve(0, 0, block, right, below, x0, y0, width, height, 0, 0, absorb, spread, tooth, 0,
-                     granulating, phase, cols, diffusion, mobility, edge, drying);
-    }
-    // Level washes over impasto also benefit from constant gravity and
-    // axis. Avoid populating drip summaries at zero tilt.
-    if (!blowing && gx == 0 && gy == 0) {
-        if (phase & 1)
-            return solve(1, 1, block, right, below, x0, y0, width, height, 0, 0, absorb, spread, tooth, 0,
-                         granulating, phase, cols, diffusion, mobility, edge, drying);
-        return solve(0, 1, block, right, below, x0, y0, width, height, 0, 0, absorb, spread, tooth, 0,
-                     granulating, phase, cols, diffusion, mobility, edge, drying);
-    }
-    if (!blowing && !raised) {
-        if (phase & 1)
-            return solve(1, 0, block, right, below, x0, y0, width, height, gx, gy, absorb, spread, tooth, 0,
-                         granulating, phase, cols, diffusion, mobility, edge, drying);
-        return solve(0, 0, block, right, below, x0, y0, width, height, gx, gy, absorb, spread, tooth, 0,
-                     granulating, phase, cols, diffusion, mobility, edge, drying);
-    }
-    if (!blowing) {
-        if (phase & 1)
-            return solve(1, 1, block, right, below, x0, y0, width, height, gx, gy, absorb, spread, tooth, 0,
-                         granulating, phase, cols, diffusion, mobility, edge, drying);
-        return solve(0, 1, block, right, below, x0, y0, width, height, gx, gy, absorb, spread, tooth, 0,
-                     granulating, phase, cols, diffusion, mobility, edge, drying);
-    }
-    return solve(phase & 1, raised, block, right, below, x0, y0, width, height, gx, gy, absorb, spread,
-                 tooth, blowing, granulating, phase, cols, diffusion, mobility, edge, drying);
-}
+#include "water.h"
 
 // Bulk advection in a connected wet film. The destination is downhill,
 // so traversing both the tiles and their pixels downstream first gives
@@ -1040,17 +638,7 @@ void shadows(float lx, float ly, float depth, int x0, int y0, int x1, int y1, in
         }
 }
 
-// The shader runs across four adjacent paper pixels. All the lanes of a
-// Samples value are the same quantity, unlike the RGB lanes of a Color.
-typedef Color Samples;
-typedef int Indices __attribute__((vector_size(16)));
-static inline Samples four(float x) { return (Samples)wasm_f32x4_splat(x); }
-static inline Samples read4(const float *a) { return (Samples)wasm_v128_load(a); }
-static inline Samples lower(Samples a, Samples b) { return (Samples)wasm_f32x4_pmin((v128_t)a, (v128_t)b); }
-static inline Samples upper(Samples a, Samples b) { return (Samples)wasm_f32x4_pmax((v128_t)a, (v128_t)b); }
-static inline Samples sat4(Samples v) { return upper(four(0), lower(four(1), v)); }
-static inline Samples mask4(Samples v, v128_t mask) { return (Samples)wasm_v128_and((v128_t)v, mask); }
-static inline v128_t above(Samples v, float n) { return wasm_f32x4_gt((v128_t)v, wasm_f32x4_splat(n)); }
+// The shader runs across four adjacent paper pixels.
 static inline Samples wetRow(const Cell *c) { return (Samples){c[0].w, c[1].w, c[2].w, c[3].w}; }
 static inline Samples texture4(const float *field, int x, int y) {
     int n = tex(x, y);

@@ -40,6 +40,31 @@ test('tilt transports paint across tile boundaries without losing pigment', () =
   assert.equal(l.active.size, 0)
 })
 
+test('water keeps to an odd-sized page, conserves each pigment and never crosses a sealed line', () => {
+  // The seal and the page end in the middle of a group of four, on both sweeps.
+  const width = 75, height = 70, right = 66, bottom = 65
+  const l = new Layer(width, height)
+  for (let y = 0; y <= bottom; y++)
+    for (let x = 0; x <= right; x++) {
+      const t = l.tiles.get(l.key(x, y)) ?? l.touch(l.key(x, y))
+      const i = offset(x, y)
+      if (x === right || y === bottom) t.data[i + BOUND] = -1
+      else t.data.set([1 + (x % 7) / 7, 0.6, 0.5, 0.2, 0.1 * (y % 3), 0.05], i)
+    }
+  for (const [key, t] of l.tiles) l.wake(key, t)
+  const channels = [M, R, G, B, METAL], before = channels.map((k) => sample(l, k).sum)
+  for (let n = 0; n < 12; n++) l.step('cold', { x: 0.1, y: 0.05 })
+  channels.forEach((k, n) => assert.ok(Math.abs(sample(l, k).sum / before[n] - 1) < 1e-5))
+  let wet = 0
+  for (const t of l.tiles.values())
+    for (let i = 0; i < t.data.length; i += 8) {
+      const x = t.x + ((i >> 3) & 63), y = t.y + (i >> 9)
+      if (x < right && y < bottom) wet += +(t.data[i + W] > 0.5)
+      else assert.ok(t.data[i + W] === 0 && t.data[i + M] === 0, `${x}, ${y}`)
+    }
+  assert.equal(wet, right * bottom)
+})
+
 test('equal ultramarine and yellow deposits reflect primarily green', () => {
   const l = new Layer(64, 64)
   for (const color of ['#2855b9', '#ffdc12']) new Stroke(l, { ...dab, color }, 'paint', 'cold', 1).to(point)

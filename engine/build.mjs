@@ -15,8 +15,8 @@ import { fileURLToPath } from 'node:url'
 export const pinned = {
   compiler: /^Apple clang version 21\./,
   linker: /^LLD 23\..*rust-lang/,
-  wasm: 'f54b6825e3333e57748879916a7ee1b3da7ce0368e3a5e5023ff1f552da953a5',
-  source: '7b6f413d63389eab69406f89f8bd8716a520da7a0b11f773356613f445809fac',
+  wasm: 'cf814b27c0b58c7b374b52b96c57b913467bb037da8ea3ccbd83c67f124d3667',
+  source: 'fd84924f9525565f6a1bc7ea0a9a16e27090276d5762cb1357da2fde4be9f4e6',
 }
 export const override = 'DRIP_ANY_TOOLCHAIN'
 
