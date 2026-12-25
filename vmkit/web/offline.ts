@@ -29,23 +29,35 @@ export function watchOffline(url: string, report: (state: OfflineState) => void)
   let registration: ServiceWorkerRegistration | undefined
   let installing: ServiceWorker | null = null
   let channel: MessageChannel | undefined
-  let timeout: number | undefined
   let stopRefresh: (() => void) | undefined
   let stopped = false
+  let latest = 0
   let state: OfflineState = 'preparing'
+  let reported: OfflineState | undefined
   function update() {
     if (stopped) return
-    report(registration?.active && registration.waiting ? 'update' : state)
+    const next = registration?.active && registration.waiting ? 'update' : state
+    // Another failed attempt is not news.
+    if (next !== reported) report(reported = next)
   }
   function finish(ready: boolean) {
-    clearTimeout(timeout)
     channel?.port1.close()
     state = ready ? 'ready' : 'unavailable'
     update()
   }
+  // Keep the current state until the worker answers. It may take a while to
+  // repair its cache, and a worker from before this check never answers.
+  function ask() {
+    channel?.port1.close()
+    channel = new MessageChannel()
+    channel.port1.onmessage = e => finish(e.data === true)
+    registration?.active?.postMessage('check-offline', [channel.port2])
+  }
   function changed() {
-    if (installing?.state === 'redundant' && !registration?.active) finish(false)
-    else update()
+    if (installing?.state === 'redundant' && !registration?.active) return finish(false)
+    // The worker before it may not have been able to answer.
+    if (installing?.state === 'activated' && state !== 'ready') ask()
+    update()
   }
   function watch() {
     installing?.removeEventListener('statechange', changed)
@@ -53,33 +65,51 @@ export function watchOffline(url: string, report: (state: OfflineState) => void)
     installing?.addEventListener('statechange', changed)
     update()
   }
-  async function start() {
+  async function register() {
+    const workers = navigator.serviceWorker
+    const registering = workers.register(url, { updateViaCache: 'none' })
+    registering.catch(() => {})
+    // Without a connection, registering again can fail or never settle. A worker
+    // from an earlier visit still runs, so don't wait for it.
+    const earlier = await workers.getRegistration()
+    return earlier?.active?.scriptURL === new URL(url, document.baseURI).href ? earlier : registering
+  }
+  async function start(attempt: number) {
     if (!window.isSecureContext || !navigator.serviceWorker) return finish(false)
     update()
-    registration = await navigator.serviceWorker.register(url, { updateViaCache: 'none' })
-    if (stopped) return
+    const found = await register()
+    if (stopped || attempt !== latest) return
+    registration = found
     registration.addEventListener('updatefound', watch)
+    stopRefresh?.()
     stopRefresh = refreshWhenVisible(registration)
-    watch()
     // The first install may take minutes on a slow connection. Keep preparing
     // until it activates or fails.
+    if (!registration.active) state = 'preparing'
+    watch()
     const ready = await navigator.serviceWorker.ready
-    if (stopped) return
+    if (stopped || attempt !== latest) return
     if (!ready.active || ready.scope !== registration.scope) return finish(false)
-    channel = new MessageChannel()
-    channel.port1.onmessage = e => finish(e.data === true)
-    // The worker may still be repairing its cache. Leave the port open so a late
-    // answer can correct the status.
-    timeout = window.setTimeout(() => {
-      state = 'unavailable'
-      update()
-    }, 30000)
-    ready.active.postMessage('check-offline', [channel.port2])
+    ask()
   }
-  start().catch(() => finish(false))
+  function begin() {
+    const attempt = ++latest
+    start(attempt).catch(() => { if (attempt === latest) finish(false) })
+  }
+  // The connection can drop during the first install or a repair. The browser
+  // forgets a worker that never finished installing, so register that one again.
+  function retry() {
+    if (state !== 'unavailable' || document.visibilityState !== 'visible') return
+    if (registration?.active) ask()
+    else begin()
+  }
+  begin()
+  window.addEventListener('online', retry)
+  document.addEventListener('visibilitychange', retry)
   return () => {
     stopped = true
-    clearTimeout(timeout)
+    window.removeEventListener('online', retry)
+    document.removeEventListener('visibilitychange', retry)
     channel?.port1.close()
     stopRefresh?.()
     installing?.removeEventListener('statechange', changed)
