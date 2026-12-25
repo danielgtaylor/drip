@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from 'preact/hooks'
 import type { JSX } from 'preact'
 import { cpuZoom } from './cpuZoom.ts'
 import { pansCanvas, transformView, type View } from './viewport.ts'
-import { BrushPressure, listenForForce, pressureStart, tabletSample, type FingerRange, type PressureSettings } from './pressure.ts'
+import { BrushPressure, listenForForce, pressureStart, strokeTool, tabletSample, type FingerRange, type PressureSettings } from './pressure.ts'
 import { contactWidth } from './footprint.ts'
 import { bladeAngle } from './impasto.ts'
 import { Smoother } from './brush.ts'
@@ -33,6 +33,7 @@ type Props = {
   studio: Studio
   tool: Tool
   brush: Brush
+  eraser: Brush
   view: View
   setView: (v: View) => void
   refImage?: Reference
@@ -48,8 +49,11 @@ type Props = {
   drawing: { current: boolean }
 }
 type Pointer = JSX.TargetedPointerEvent<HTMLDivElement>
+// Fixed when the pen lands. Its eraser end erases for just that stroke.
+type Tip = { tool: Tool; brush: Brush }
 type Drag = {
   kind: 'paint' | 'pan'
+  tip: Tip
   start: Vec
   initial: View
   id: number
@@ -69,6 +73,7 @@ export function Surface({
   studio,
   tool,
   brush,
+  eraser,
   view,
   setView,
   refImage,
@@ -103,6 +108,9 @@ export function Surface({
     pinch = useRef<Pinch>(),
     palms = useRef(new Set<number>())
   const { width, height } = studio.spec
+  const bladeFill = brush.split
+    ? `linear-gradient(to right, ${brush.color} ${100 - (brush.balance ?? 32)}%, ${brush.split} 0)`
+    : brush.color
   function sizeArt(zoom: number) {
     art.current!.style.width = width * scale.current * zoom + 'px'
     art.current!.style.height = height * scale.current * zoom + 'px'
@@ -303,9 +311,9 @@ export function Surface({
     }
   }, [studio, setView, settings, busy, brush, tool])
 
-  function point(e: PointerEvent, rect: DOMRect, d?: Drag, event = e): Point {
+  function point(e: PointerEvent, rect: DOMRect, tip: Tip, d?: Drag, event = e): Point {
     const tablet = e.pointerType === 'mouse' ? tabletSample() : undefined
-    const knife = brush.medium === 'oil' && brush.shape === 'knife' && tool === 'paint'
+    const knife = tip.brush.medium === 'oil' && tip.brush.shape === 'knife' && tip.tool === 'paint'
     const force = e.pointerType === 'pen' ? e.pressure : (tablet?.[0] ?? 0)
     const hardware = e.pointerType === 'pen' || force > 0
     if (hardware && d) d.pencil = true
@@ -384,7 +392,13 @@ export function Surface({
       if (fingers.current.size > 2) return
     }
     if (drag.current || pinch.current) return
-    const p = point(e, art.current!.getBoundingClientRect())
+    const held = strokeTool(tool, e)
+    const tip: Tip = { tool: held, brush: held === tool ? brush : eraser }
+    startWith(e, tip, pos, initialForce)
+  }
+  function startWith(e: Pointer, tip: Tip, pos: Vec, initialForce: number | null | undefined) {
+    const { tool, brush } = tip
+    const p = point(e, art.current!.getBoundingClientRect(), tip)
     const inside = p.x >= 0 && p.y >= 0 && p.x < width && p.y < height
     // Leave room for a short lead-in, even with a fine nib. Fingers
     // and the hand tool can still pan from anywhere in this margin.
@@ -423,6 +437,7 @@ export function Surface({
     if (pressure) p.pressure = pressure.value
     const d: Drag = {
       kind: pan ? 'pan' : 'paint',
+      tip,
       initial: currentView.current,
       start: pos,
       id: e.pointerId,
@@ -457,20 +472,22 @@ export function Surface({
   }
   function moveCursor(e: Pointer, show: boolean) {
     const c = cursor.current!
+    const { tool: active, brush: tip } = drag.current?.tip ?? { tool, brush }
     if (drag.current) drag.current.cursor = show ? e : undefined
     if (
       !show ||
       e.pointerType === 'touch' ||
-      tool === 'pan' ||
-      tool === 'sample' ||
+      active === 'pan' ||
+      active === 'sample' ||
       drag.current?.kind === 'pan'
     ) {
       c.hidden = true
       return
     }
-    const oil = brush.medium === 'oil' && tool === 'paint'
-    const blade = oil && brush.shape === 'knife'
-    const flat = oil && brush.shape === 'flat'
+    const oil = tip.medium === 'oil' && active === 'paint'
+    const blade = oil && tip.shape === 'knife'
+    const flat = oil && tip.shape === 'flat'
+    c.style.background = blade ? bladeFill : ''
     const path = guide.current
     const dx = e.clientX - path.x,
       dy = e.clientY - path.y
@@ -484,11 +501,11 @@ export function Surface({
     const force = e.pointerType === 'pen' ? e.pressure : tablet?.[0]
     const manual = drag.current?.pressure?.value ?? settings.firmness / 100
     const value = force ? Math.sqrt(force) : e.pointerType === 'pen' ? 1 : manual
-    sizeCursor(c, brush, tool, value, scale.current * currentView.current.zoom)
+    sizeCursor(c, tip, active, value, scale.current * currentView.current.zoom)
     let angle = flat ? path.angle + Math.PI / 2 : 0
     if (blade) {
       const cut = bladeAngle(
-        brush.angle ?? 0,
+        tip.angle ?? 0,
         Math.cos(path.angle),
         Math.sin(path.angle),
         e.tiltX || tablet?.[2],
@@ -532,7 +549,7 @@ export function Surface({
     }
     const events = e.getCoalescedEvents?.()
     for (const m of events?.length ? events : [e])
-      studio.input.draw(d.smoother.pull(point(m, rect, d, e), brush.smooth))
+      studio.input.draw(d.smoother.pull(point(m, rect, d.tip, d, e), d.tip.brush.smooth))
     moveCursor(e, inside)
     if (d.pressure && !d.control && !gauge.current!.hidden)
       showPressure(d.pressure.value, e.clientX, e.clientY)
@@ -575,7 +592,7 @@ export function Surface({
       d.beginTouch?.()
       // Settle the pulled string at the release position, preserving pressure.
       if (e.type === 'pointerup' && d.smoother.last) {
-        const p = point(e, art.current!.getBoundingClientRect())
+        const p = point(e, art.current!.getBoundingClientRect(), d.tip)
         p.pressure = d.smoother.last.pressure
         p.tiltX = d.smoother.last.tiltX
         p.tiltY = d.smoother.last.tiltY
@@ -630,9 +647,7 @@ export function Surface({
           brush.medium === 'oil' && brush.shape === 'knife' && tool === 'paint'
             ? {
                 borderRadius: '2px',
-                background: brush.split
-                  ? `linear-gradient(to right, ${brush.color} ${100 - (brush.balance ?? 32)}%, ${brush.split} 0)`
-                  : brush.color,
+                background: bladeFill,
               }
             : undefined
         }

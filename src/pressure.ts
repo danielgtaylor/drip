@@ -1,5 +1,12 @@
 import { trackpadForce } from '../vmkit/web/controls.ts'
-import { clamp } from './materials.ts'
+import { clamp, type Tool } from './materials.ts'
+
+// A pen reports its eraser end as button 5 on contact, or as bit 32 of the
+// buttons held. The barrel button is 2 and stays with the menu gesture.
+export function strokeTool(tool: Tool, e: Pick<PointerEvent, 'pointerType' | 'button' | 'buttons'>): Tool {
+  const eraser = e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) !== 0)
+  return eraser && tool !== 'pan' ? 'erase' : tool
+}
 
 export type PressureMode = 'auto' | 'speed' | 'fixed'
 export type PressureSettings = { mode: PressureMode; firmness: number; manual: boolean }

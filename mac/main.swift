@@ -206,6 +206,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
                     self.quitting = false
                     self.window.makeKeyAndOrderFront(nil)
                     sender.reply(toApplicationShouldTerminate:false)
+                    // The page can end while quitting holds back its reload.
+                    // A page that is still running keeps its unsaved work.
+                    if !self.pageAlive { self.recoverPage() }
                     return
                 }
             }
@@ -351,8 +354,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
         pageAlive = false
         readyForImports = false
         guard !testing && !checkingResume && !quitting else { return }
+        recoverPage()
+    }
+
+    private func recoverPage() {
         if recovery.shouldReload() {
-            webView.loadFileURL(page, allowingReadAccessTo:page)
+            web.loadFileURL(page, allowingReadAccessTo:page)
             return
         }
         // Reloading a page that keeps crashing would never stop.
@@ -364,7 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
         alert.beginSheetModal(for:window) { response in
             if response == .alertFirstButtonReturn {
                 self.recovery.reset()
-                webView.loadFileURL(self.page, allowingReadAccessTo:self.page)
+                self.web.loadFileURL(self.page, allowingReadAccessTo:self.page)
             } else {
                 NSApp.terminate(nil)
             }

@@ -5,6 +5,7 @@ import { externalScriptError, remainingHistory, serializeProject } from '../src/
 import { defaultBrush, defaultLight, type Brush } from '../src/materials.ts'
 import { N, OIL, offset } from '../src/paint.ts'
 import { Studio, playback, replayWork, restore, validate, type Command, type Project } from '../src/studio.ts'
+import { longVideo, timelapseLength, videoTypes } from '../src/video.ts'
 
 test('only faults attributable to other scripts can leave autosave running', () => {
   const page = new URL('https://drip.test/')
@@ -250,7 +251,22 @@ test('timelapse counts pen samples, bundled water ticks and edits against the sa
     assert.deepEqual(delays, [0, ...Array(16).fill(8), 60, 0, 8, 8, 8, 110, 110])
     assert.equal(replayWork(log), delays.length)
     assert.equal(replayWork(log, [[7, 0, 0]]), delays.length + 7)
+    assert.equal(timelapseLength(log), delays.reduce((sum, delay) => sum + delay, 0))
   }))
+
+test('a long video gets a warning at the chosen speed and prefers H.264 where it can be made', () => {
+  const hour = 3_600_000
+  assert.equal(longVideo(60_000, 4), undefined)
+  assert.equal(longVideo(hour / 10, 4), undefined)
+  assert.match(longVideo(hour, 4)!, /At 4×.*15 minutes.*900 MB.*faster speed/)
+  assert.match(longVideo(4 * hour, 16)!, /15 minutes.*MB\.$/)
+  const all = () => true
+  assert.match(videoTypes(1800, 1200, all)[0], /^video\/mp4;codecs=avc1/)
+  assert.deepEqual(videoTypes(1800, 1200, type => type === 'video/webm'), ['video/webm', ''])
+  assert.deepEqual(videoTypes(1801, 1200, all), ['video/webm', ''])
+  assert.deepEqual(videoTypes(1800, 1200, all, false), ['video/webm', ''])
+  assert.deepEqual(videoTypes(1800, 1200, () => false), [''])
+})
 
 test('canceling the first finger of a pinch preserves Redo and the saved log', () =>
   withSheet(sheet => {

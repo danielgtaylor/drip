@@ -1,6 +1,18 @@
 export const printScales = (width: number, height: number) =>
   [1, 2, 4].filter((n) => width * height * n * n <= 35000000)
 
+// Older iOS versions accept a canvas past their size limit, then discard
+// everything drawn to it. Find out from its far corner before rendering a
+// whole print. The last band covers the test pixel.
+export function holdsPixels(ctx: CanvasRenderingContext2D, width: number, height: number) {
+  try {
+    ctx.fillRect(width - 1, height - 1, 1, 1)
+    return ctx.getImageData(width - 1, height - 1, 1, 1).data[3] === 255
+  } catch {
+    return false
+  }
+}
+
 // Opaque RGB. The paper has already been composited under every layer.
 // Write one continuous zlib stream across the IDAT chunks. No export ever
 // needs a full-size PNG canvas or a copy of the entire uncompressed image.

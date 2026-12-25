@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { defaultBrush, defaultLight, pigment, type Brush } from '../src/materials.ts'
+import { Deferred } from '../src/deferred.ts'
+import { defaultBrush, defaultLight, paints, pigment, type Brush } from '../src/materials.ts'
 import { hasVisibleFlakes, liftTufts, residueProfile } from '../src/bristles.ts'
 import { Stroke } from '../src/brush.ts'
 import { B, Layer, M, METAL, OIL, R, STRIDE } from '../src/paint.ts'
@@ -217,3 +218,44 @@ test('a slider drag through previews keeps the palette dabs and paper icons', ()
     dab('#2855b9')
     assert.equal(canvases, before)
   }))
+
+test('dragging through 200 mixed colors rebuilds no palette dab and keeps few of the mixes', () =>
+  withCanvas(async () => {
+    const { dab, hasDab } = await import('../src/swatches.ts')
+    const palette = paints.map(([, color]) => dab(color))
+    const mix = (i: number) => '#10' + (0x1000 + i * 7).toString(16)
+    for (let i = 0; i < 200; i++) dab(mix(i))
+    const before = canvases
+    assert.deepEqual(paints.map(([, color]) => dab(color)), palette)
+    assert.equal(canvases, before)
+    assert.equal(Array.from({ length: 200 }, (_, i) => hasDab(mix(i))).filter(Boolean).length, 16)
+    assert.ok(hasDab(mix(199)))
+  }))
+
+test('a hidden preview is never drawn, and a visible one waits for the stroke and draws once', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let draws = 0, drawing = false
+  const preview = new Deferred(() => draws++, () => drawing, 100)
+  for (let i = 0; i < 12; i++) preview.request()
+  t.mock.timers.tick(1000)
+  assert.equal(draws, 0)
+  preview.show(true)
+  assert.equal(draws, 1)
+  // Rapid changes share one redraw, held back until the pen lifts.
+  drawing = true
+  for (let i = 0; i < 12; i++) preview.request()
+  t.mock.timers.tick(1000)
+  assert.equal(draws, 1)
+  drawing = false
+  t.mock.timers.tick(100)
+  assert.equal(draws, 2)
+  t.mock.timers.tick(1000)
+  assert.equal(draws, 2)
+  preview.request()
+  preview.show(false)
+  t.mock.timers.tick(1000)
+  assert.equal(draws, 2)
+  preview.cancel()
+  preview.show(true)
+  assert.equal(draws, 2)
+})

@@ -2,6 +2,15 @@ export function projectStem(name: string) {
   return name.trim().replace(/(?:\.drip)+$/i, '').trim()
 }
 
+// iOS ignores extensions it doesn't know, which grays out every .drip file.
+// An iPad asking for desktop sites calls itself a Mac, but no Mac has a
+// touch screen. Opening a file still validates it as a painting.
+export function projectAccept({ userAgent, platform, maxTouchPoints }:
+  Pick<Navigator, 'userAgent' | 'platform' | 'maxTouchPoints'>) {
+  const ios = /iPad|iPhone|iPod/.test(userAgent) || (platform.startsWith('Mac') && maxTouchPoints > 1)
+  return ios ? undefined : '.drip,.json,application/json'
+}
+
 export function fileKey(input: string) {
   return projectStem(input).normalize().toLowerCase()
 }

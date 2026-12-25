@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { BrushPressure, FingerRange, type PressureSettings } from '../src/pressure.ts'
+import { projectAccept } from '../src/filenames.ts'
+import { BrushPressure, FingerRange, strokeTool, type PressureSettings } from '../src/pressure.ts'
 import { visibleCrop, exposed, tileWindow, pansCanvas, transformView } from '../src/viewport.ts'
 import { tiltDegrees, tiltFromHandle, tiltHandle, withTilt } from '../src/tilt.ts'
 
@@ -16,6 +17,30 @@ test('gentle tilts get more dial travel and round-trip with their direction inta
     assert.equal(tiltDegrees(result), degrees)
     assert.ok(Math.abs(result.x - v.x) < 1e-12 && Math.abs(result.y - v.y) < 1e-12)
   }
+})
+
+test('only iOS, including an iPad posing as a Mac, opens the picker without a file filter', () => {
+  const agent = (userAgent: string, platform: string, maxTouchPoints: number) =>
+    projectAccept({ userAgent, platform, maxTouchPoints })
+  const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15'
+  assert.equal(agent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 'iPhone', 5), undefined)
+  assert.equal(agent('Mozilla/5.0 (iPad; CPU OS 16_0 like Mac OS X)', 'iPad', 5), undefined)
+  assert.equal(agent(mac, 'MacIntel', 5), undefined)
+  assert.match(agent(mac, 'MacIntel', 0)!, /\.drip/)
+  assert.match(agent('Mozilla/5.0 (Windows NT 10.0; Win64; x64)', 'Win32', 10)!, /\.drip/)
+})
+
+test('the eraser end erases for its own stroke while the tip and barrel keep the tool', () => {
+  const pen = (button: number, buttons: number, pointerType = 'pen') => ({ pointerType, button, buttons })
+  for (const tool of ['paint', 'smudge', 'mask', 'erase', 'sample'] as const) {
+    assert.equal(strokeTool(tool, pen(0, 1)), tool)
+    assert.equal(strokeTool(tool, pen(2, 2)), tool)
+    assert.equal(strokeTool(tool, pen(5, 32)), 'erase')
+    assert.equal(strokeTool(tool, pen(0, 33)), 'erase')
+    assert.equal(strokeTool(tool, pen(5, 32, 'mouse')), tool)
+  }
+  // Holding Space to move the canvas still moves it.
+  assert.equal(strokeTool('pan', pen(5, 32)), 'pan')
 })
 
 const at = (clientX: number, timeStamp: number) => ({ clientX, clientY: 40, timeStamp })

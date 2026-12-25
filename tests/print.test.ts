@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { inflateSync, crc32 } from 'node:zlib'
-import { pngStream, printJPEG, printScales } from '../src/encode.ts'
+import { holdsPixels, pngStream, printJPEG, printScales } from '../src/encode.ts'
 import { Layer, N, offset, OIL, STRIDE } from '../src/paint.ts'
 import { paintGuide } from '../src/printPaint.ts'
 import { printPaper } from '../src/printPaper.ts'
@@ -11,6 +11,23 @@ test('offer complete print sizes up to 35 MP without cropping the painting', () 
   assert.deepEqual(printScales(1250, 1750), [1, 2, 4])
   assert.deepEqual(printScales(1250, 1751), [1, 2])
   assert.deepEqual(printScales(3000, 2000), [1, 2])
+})
+
+test('a canvas that discards or refuses pixels is caught before rendering a print', () => {
+  const drawn: number[][] = []
+  const ctx = (read: () => number) => ({
+    fillRect: (...at: number[]) => { drawn.push(at) },
+    getImageData: () => ({ data: [0, 0, 0, read()] }),
+  }) as unknown as CanvasRenderingContext2D
+  assert.equal(holdsPixels(ctx(() => 255), 7200, 4800), true)
+  assert.deepEqual(drawn, [[7199, 4799, 1, 1]])
+  assert.equal(holdsPixels(ctx(() => 0), 7200, 4800), false)
+  assert.equal(holdsPixels(ctx(() => { throw Error('Out of memory') }), 7200, 4800), false)
+})
+
+test('a failed JPEG is reported instead of returning another format', async () => {
+  for (const blob of [null, new Blob(['x'], { type: 'image/png' })])
+    await assert.rejects(printJPEG({ toBlob: (done: BlobCallback) => done(blob) } as HTMLCanvasElement), /JPEG encoding failed/)
 })
 
 test('PNG bands share one stream, reset the predictor, and retain 300 dpi', async () => {

@@ -83,7 +83,9 @@ import { canSetOil } from './oil.ts'
 import { hasVisibleFlakes, residueProfile } from './bristles.ts'
 import { PigmentComparison, tipLabel } from './Pigment.tsx'
 import { pickupOnly } from './pickup.ts'
-import { dab, paperIcon, preview } from './swatches.ts'
+import { dab, hasDab, paperIcon, preview } from './swatches.ts'
+import { Deferred } from './deferred.ts'
+import { projectAccept } from './filenames.ts'
 import { Btn, Chevron, Choice, Dial, Icon, Item, Panel, Range, Switch, TextField } from './controls.tsx'
 import type { Open, Popup, Show } from './controls.tsx'
 import { blankPaper, ColorChooser, colorName, Layers, NewPainting } from './dialogs.tsx'
@@ -283,24 +285,50 @@ function useWindowEvent<E extends Event>(type: string, handler: (e: E) => void, 
 }
 
 // The tip preview simulates a stroke and encodes a PNG. Scrubbing a slider
-// changes the actual brush immediately, but only the last preview per frame
-// can be seen. Keep that work out of the pointer handler.
-function BrushPreview({ draw, className, alt = '' }: { draw: () => string; className: string; alt?: string }) {
-  const [src, setSrc] = useState(draw)
+// or a color changes the actual brush immediately, while its picture follows
+// a few times a second. Skip it in a closed drawer and under a moving pen.
+type PreviewProps = {
+  draw: () => string
+  drawing: { current: boolean }
+  className?: string
+  alt?: string
+  delay?: number
+  // The picture is already cached, so there is nothing to wait for.
+  ready?: boolean
+}
+function BrushPreview({ draw, drawing, className, alt = '', delay = 140, ready }: PreviewProps) {
+  const [src, setSrc] = useState<string>()
+  const image = useRef<HTMLImageElement>(null)
   const latest = useRef(draw)
-  const frame = useRef<number>()
+  const redraw = useRef<Deferred>()
+  useLayoutEffect(() => {
+    const el = image.current!
+    const task = redraw.current = new Deferred(() => setSrc(latest.current()), () => drawing.current, delay)
+    task.request()
+    // Fill a visible preview before its first paint.
+    task.show(el.getClientRects().length > 0)
+    const observer = new IntersectionObserver(entries => task.show(entries.at(-1)!.isIntersecting))
+    observer.observe(el)
+    return () => {
+      observer.disconnect()
+      task.cancel()
+    }
+  }, [])
   useLayoutEffect(() => {
     if (draw === latest.current) return
     latest.current = draw
-    frame.current ??= requestAnimationFrame(() => {
-      frame.current = undefined
-      setSrc(latest.current())
-    })
+    if (ready) {
+      redraw.current!.cancel()
+      setSrc(draw())
+    } else redraw.current!.request()
   }, [draw])
-  useLayoutEffect(() => () => {
-    if (frame.current !== undefined) cancelAnimationFrame(frame.current)
-  }, [])
-  return <img src={src} class={className} alt={alt} />
+  return <img ref={image} src={src} class={className} alt={alt} />
+}
+// The selected color. Its delay differs from the brush preview's so that a
+// drag doesn't draw both in the same frame.
+function ColorDab({ color, drawing }: { color: string; drawing: { current: boolean } }) {
+  const draw = useCallback(() => dab(color), [color])
+  return <BrushPreview draw={draw} drawing={drawing} delay={90} ready={hasDab(color)} />
 }
 
 function App({ warning, autosave }: { warning: string; autosave: Off }) {
@@ -333,6 +361,8 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
   const [density, setDensity] = useState('1')
   const [format, setFormat] = useState<Format>('png')
   const [prepared, setPrepared] = useState<{ file: File; retry: boolean }>()
+  // Set while Export explains a failed JPEG and offers a PNG instead.
+  const [failedJPEG, setFailedJPEG] = useState<{ sharing: boolean; size: string }>()
   const [reference, setReference] = useState<Reference>()
   const [compact, setCompact] = useState(false)
   const [pickMode, setPickMode] = useState<'paint' | 'appearance'>('paint')
@@ -383,6 +413,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
   const close = () => {
     panel(undefined)
     setPrepared(undefined)
+    setFailedJPEG(undefined)
     setOpening(undefined)
   }
   const closeInspector = () => {
@@ -1094,15 +1125,16 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
       menu('share')
     }
   }
-  async function exportPainting(sharing = false) {
+  async function exportPainting(sharing = false, type = format) {
     close()
     wait('Preparing image…')
     advance.current = false
+    let file: Blob | undefined
     try {
-      const file = await exportImage(studio, printScale, format, (p) => {
+      file = await exportImage(studio, printScale, type, (p) => {
         wait(p < 1 ? 'Rendering image · ' + Math.floor(p * 100) + '%' : 'Finishing image…')
       })
-      const filename = studio.spec.name + '.' + format
+      const filename = studio.spec.name + '.' + type
       if (sharing) await share(new File([file], filename, { type: file.type }))
       else {
         await download(file, filename)
@@ -1110,7 +1142,10 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
       }
     } catch (error) {
       console.warn(error)
-      message('Couldn’t export at this size. Try a smaller image or PNG.', true)
+      if (type === 'jpg' && !file) {
+        setFailedJPEG({ sharing, size: width * printScale + ' × ' + height * printScale })
+        menu('export')
+      } else message(file ? 'Couldn’t save this image. Try again.' : 'Couldn’t export at this size. Try a smaller image.', true)
     } finally {
       wait('')
     }
@@ -1154,6 +1189,15 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
     if (!hasTip) return { ...brush, shape: 'round', power: brush.strength }
     return tool === 'smudge' ? { ...brush, shape: smudgeTip } : brush
   }, [hasTip, brush, tool, smudgeTip])
+  // What the Erase tool would use now, for the eraser end of a pen.
+  const eraserStrength = tool === 'erase' ? brush.strength : forces.current.erase ?? toolStrength('erase')
+  const eraser: Brush = {
+    ...brush,
+    shape: 'round',
+    size: tool === 'erase' ? brush.size : sizes.current[brush.medium].erase,
+    strength: eraserStrength,
+    power: eraserStrength,
+  }
   const masked = studio.current.layer.masked
   const { light, paper, oilLoad } = studio
   const stain = !pickupOnly(brush) ? studio.carryColor(brush) : undefined
@@ -1350,6 +1394,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
                     <BrushPreview
                       className={brushes[activeBrush.shape].length > 7 ? 'compact-preview' : ''}
                       draw={strokePreview}
+                      drawing={drawing}
                     />
                   )}
                   <span>{brushes[activeBrush.shape]}</span>
@@ -1527,7 +1572,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
           <>
             <div class={oil ? 'oil-colors' : ''}>
               <Btn label="Choose color" className="color-name" onClick={show('color')}>
-                <img alt="" src={dab(brush.color)} />
+                <ColorDab color={brush.color} drawing={drawing} />
                 <span>{colorName(brush.color)}</span>
                 {!oil && <i class="color-wheel" />}
               </Btn>
@@ -1536,7 +1581,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
                   if (tool !== 'paint') selected('paint')
                   show('split')(e)
                 }}>
-                  {brush.split ? <img src={dab(brush.split)} alt="" /> : <i class="color-wheel" />}
+                  {brush.split ? <ColorDab color={brush.split} drawing={drawing} /> : <i class="color-wheel" />}
                   Split
                 </Btn>
               )}
@@ -1798,7 +1843,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
             {penOnly && <p class="hint">Use fingers to pan and zoom.</p>}
             {oil && tool === 'paint' && (
               <>
-                <BrushPreview className="oil-preview" alt="Stroke preview" draw={strokePreview} />
+                <BrushPreview className="oil-preview" alt="Stroke preview" draw={strokePreview} drawing={drawing} />
                 <OilSettings brush={brush} change={change} />
               </>
             )}
@@ -1853,6 +1898,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
               className="oil-preview"
               alt="Split paint preview"
               draw={strokePreview}
+              drawing={drawing}
             />
             <ColorChooser split color={brush.split ?? secondary.current} set={split} />
             <Range
@@ -2074,6 +2120,13 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
       case 'export':
         return (
           <>
+            {failedJPEG && <>
+              <p role="alert">This device couldn’t make the JPEG at {failedJPEG.size} px. Export a PNG or choose a smaller size.</p>
+              <button class="primary" onClick={() => exportPainting(failedJPEG.sharing, 'png')}>
+                {failedJPEG.sharing ? 'Share as PNG instead' : 'Export PNG instead'}
+              </button>
+              <hr />
+            </>}
             <Choice<Format>
               label="Image format"
               value={format}
@@ -2270,6 +2323,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
           setFitScale={setScale}
           tool={space ? 'pan' : tool}
           brush={activeBrush}
+          eraser={eraser}
           change={lifted}
           warn={message}
           drawing={drawing}
@@ -2346,7 +2400,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
             onClick={() => compact ? closeInspector() : setCompact(true)}
           >
             <span>Brush</span>
-            <img src={dab(brush.color)} alt="" />
+            <ColorDab color={brush.color} drawing={drawing} />
           </Btn>
         </div>
         {!drawerComparison && popup}
@@ -2399,7 +2453,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
         <input
           hidden
           type="file"
-          accept=".drip,.json,application/json"
+          accept={projectAccept(navigator)}
           ref={projectInput}
           onChange={(e) => {
             const f = e.currentTarget.files?.[0]

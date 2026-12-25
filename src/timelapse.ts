@@ -2,6 +2,7 @@ import { accelerate, type Movie } from './gpu/replay.js'
 import { Studio, playback, replayWork } from './studio.ts'
 import { download } from './files.ts'
 import { bounded } from './recovery.ts'
+import { videoBitRate, videoTypes } from './video.ts'
 
 export const defaultRate = 4
 export type Progress = {
@@ -57,6 +58,24 @@ function timeline(
   }
 }
 
+// An encoder can pass every check and still fail on its first frames. Try
+// again then records WebM.
+let mp4Failed = false
+function startRecorder(stream: MediaStream, { width, height }: HTMLCanvasElement, save: (e: BlobEvent) => void) {
+  let failure: unknown
+  for (const mimeType of videoTypes(width, height, type => MediaRecorder.isTypeSupported(type), !mp4Failed)) {
+    try {
+      const recorder = new MediaRecorder(stream, { ...(mimeType && { mimeType }), videoBitsPerSecond: videoBitRate })
+      recorder.ondataavailable = save
+      recorder.start()
+      return recorder
+    } catch (error) {
+      failure = error
+    }
+  }
+  throw failure
+}
+
 function capture(canvas: HTMLCanvasElement, signal: AbortSignal) {
   const stream = canvas.captureStream(30)
   const frames: Blob[] = []
@@ -66,19 +85,19 @@ function capture(canvas: HTMLCanvasElement, signal: AbortSignal) {
     stream.getTracks().forEach((t) => t.stop())
   }
   try {
-    recorder = new MediaRecorder(stream, { videoBitsPerSecond: 8000000 })
-    recorder.ondataavailable = (e) => {
+    recorder = startRecorder(stream, canvas, (e) => {
       if (e.data.size && !signal.aborted) frames.push(e.data)
-    }
-    recorder.start()
+    })
   } catch (e) {
     close()
     throw e
   }
   let failure = false
-  recorder.onerror = () => {
+  const failed = () => {
     failure = true
+    if (recorder.mimeType.includes('mp4')) mp4Failed = true
   }
+  recorder.onerror = failed
   return {
     close,
     get failed() {
@@ -91,7 +110,10 @@ function capture(canvas: HTMLCanvasElement, signal: AbortSignal) {
       if (recorder.state !== 'recording') throw Error('Recording stopped')
       const stopped = new Promise<void>((resolve, reject) => {
         recorder.onstop = () => resolve()
-        recorder.onerror = () => reject(Error('Video encoding failed'))
+        recorder.onerror = () => {
+          failed()
+          reject(Error('Video encoding failed'))
+        }
         recorder.stop()
       })
       await bounded(stopped, 30_000)

@@ -3,6 +3,7 @@ import { Download, Play, Pause, RotateCcw, X } from 'lucide'
 import { Btn } from './controls.tsx'
 import type { Studio } from './studio.ts'
 import { playTimelapse, defaultRate, starting } from './timelapse.ts'
+import { longVideo, timelapseLength } from './video.ts'
 
 export function Timelapse({ studio }: { studio: Studio }) {
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -14,6 +15,9 @@ export function Timelapse({ studio }: { studio: Studio }) {
   const [error, setError] = useState('')
   const abort = useRef<AbortController>()
   const [count] = useState(() => studio.count)
+  const [length] = useState(() => timelapseLength(studio.log))
+  const canRecord = typeof MediaRecorder !== 'undefined' && 'captureStream' in HTMLCanvasElement.prototype
+  const long = canRecord && longVideo(length, control.speed)
   const { phase, strokes, fraction } = progress
   const done = phase === 'complete'
   const recording = job.record && !done
@@ -100,7 +104,7 @@ export function Timelapse({ studio }: { studio: Studio }) {
             <option value={n}>{n}×</option>
           ))}
         </select>
-        {typeof MediaRecorder !== 'undefined' && 'captureStream' in HTMLCanvasElement.prototype && (
+        {canRecord && (
           <Btn
             label={recording ? 'Cancel export' : 'Save video'}
             icon={recording ? X : Download}
@@ -110,6 +114,7 @@ export function Timelapse({ studio }: { studio: Studio }) {
           </Btn>
         )}
       </div>
+      {long && <p class="hint">{long}</p>}
       {error && (
         <p role="status" class="hint">
           {error}

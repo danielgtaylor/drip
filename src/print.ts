@@ -4,7 +4,7 @@ import { clamp, type Light } from './materials.ts'
 import { printPaper, type PrintPaper } from './printPaper.ts'
 import { paintGuide, coverageRow } from './printPaint.ts'
 import { BOUND, M, R, G, B, offset } from './paint.ts'
-import { pngStream, printJPEG, printScales } from './encode.ts'
+import { holdsPixels, pngStream, printJPEG, printScales } from './encode.ts'
 import { printPNG } from './files.ts'
 
 export { printScales }
@@ -274,7 +274,10 @@ export async function exportImage(
   // JPEG uses the platform encoder. The canvas is released immediately.
   const output = png ? undefined : canvas(width, height)
   const target = output?.getContext('2d')
-  if (output && !target) throw Error('Image too large for this device')
+  if (output && !(target && holdsPixels(target, width, height))) {
+    output.width = band.width = paint.width = 0
+    throw Error('Image too large for this device')
+  }
   const stock = printPaper(studio.paper, scale)
   const job = await printer(studio, sheets, scale, rows, stock).catch((e) => {
     console.warn('Using CPU export', e)

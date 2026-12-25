@@ -2247,6 +2247,15 @@ kbd {
     max-width: 26vw;
   }
 }
+/* Widen the main header actions where a phone has room. The touch rules
+   below already extend them to 44 px tall. */
+@media (min-width: 375px) and (max-width: 650px) {
+  .header-center .btn:nth-child(-n + 2) { min-width: 40px; }
+}
+@media (min-width: 390px) and (max-width: 650px) {
+  .header-center .btn:nth-child(-n + 2),
+  .header-right .export { min-width: 44px; }
+}
 
 .smudge-hint {
   color:var(--secondary);

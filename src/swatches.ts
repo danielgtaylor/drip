@@ -2,20 +2,17 @@ import { canvas, paperSwatch } from './studio.ts'
 import { Layer } from './paint.ts'
 import { Stroke } from './brush.ts'
 import { paintChanges } from './render.ts'
-import { clamp, defaultBrush, defaultLight, index, noise, papers, pools, rgb, texture } from './materials.ts'
+import { clamp, defaultBrush, defaultLight, index, noise, paints, papers, pools, rgb, texture } from './materials.ts'
 import type { Paper, Medium, Shape, Brush, Light, Residue } from './materials.ts'
 import { pickupOnly, type OilLoad } from './pickup.ts'
 
-const memo = new Map<string, string>()
-function cached(key: string, generate: () => HTMLCanvasElement) {
-  if (!memo.has(key)) {
-    if (memo.size > 128) memo.delete(memo.keys().next().value!)
-    memo.set(key, generate().toDataURL())
-  }
-  return memo.get(key)!
-}
+// The papers and palette are a fixed, short list. Mixed colors come and go
+// with every drag, so they only ever compete with each other.
+const fixed = new Map<string, string>()
+const mixed = new Map<string, string>()
+const palette = new Set<string>(paints.map(([, color]) => color))
 export const paperIcon = (id: Paper) =>
-  cached(id, () => {
+  recent(fixed, Infinity, id, () => {
     const c = canvas(68, 68)
     const ctx = c.getContext('2d')!
     ctx.drawImage(paperSwatch(id), 0, 0)
@@ -28,11 +25,12 @@ export const paperIcon = (id: Paper) =>
         for (let c = 0; c < 3; c++) image.data[i + c] += id === 'charcoal' ? shade * 0.46 : shade - 20
       }
     ctx.putImageData(image, 0, 0)
-    return c
+    return c.toDataURL()
   })
 
+export const hasDab = (color: string) => fixed.has(color) || mixed.has(color)
 export const dab = (color: string) =>
-  cached(color, () => {
+  recent(palette.has(color) ? fixed : mixed, palette.has(color) ? Infinity : 16, color, () => {
     const c = canvas(96, 96),
       ctx = c.getContext('2d')!
     const image = ctx.createImageData(96, 96),
@@ -59,7 +57,7 @@ export const dab = (color: string) =>
         out[j + 3] = 255 * clamp((1.02 - r) * 34)
       }
     ctx.putImageData(image, 0, 0)
-    return c
+    return c.toDataURL()
   })
 
 // Brush previews keep their own caches, least recently used out first.
