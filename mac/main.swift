@@ -418,6 +418,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
 
 let app = NSApplication.shared
 let delegate = AppDelegate()
-app.setActivationPolicy(CommandLine.arguments.contains("--check-resume") ? .prohibited : .regular)
+// The launch tests must never take focus from whoever is using this Mac.
+let quiet = ["--smoke-test", "--check-resume"].contains { CommandLine.arguments.contains($0) }
+app.setActivationPolicy(quiet ? .prohibited : .regular)
 app.delegate = delegate
 app.run()
