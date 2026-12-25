@@ -2,7 +2,7 @@ import { engine, floats } from './kernel.ts'
 import { Layer } from './paint.ts'
 import { fibers, type Brush, type Point } from './materials.ts'
 import { setHeight } from './oil.ts'
-import { commitOil, oilScratch, readOil, type OilBatch } from './oil-tip.ts'
+import { commitOil, oilScratch, readOil, returnFilm } from './oil-tip.ts'
 
 // Keep the contacts in the kernel from collection through redistribution.
 // Only their ranges need to cross the boundary for each tile.
@@ -66,7 +66,6 @@ export class OilDrag {
     brush: Brush,
     hairs: Float32Array,
     distance: number,
-    batch?: OilBatch,
     fresh?: Map<number, Float32Array>,
     bare?: Set<number>,
     bristles?: Float32Array,
@@ -82,7 +81,7 @@ export class OilDrag {
           break
         }
     if (!oil) return !fresh
-    const a = oilScratch(batch, (x1 - x0) * (y1 - y0) * stride)
+    const a = oilScratch((x1 - x0) * (y1 - y0) * stride)
     let cursor = a.contacts
     if (!fibersReady) {
       floats.set(fibers, engine.fiberBuffer() / 4)
@@ -101,7 +100,7 @@ export class OilDrag {
       for (let tx = x0 & ~63; tx < x1; tx += 64) {
         const key = layer.key(tx, ty)
         const tile = layer.tiles.get(key), original = fresh?.get(key)
-        const slot = readOil(a, tile, original, lo, hi, batch, key)
+        const slot = readOil(a, layer, key, original, lo, hi)
         const count = engine.gatherOil(
           slot.ptr, tx, ty, Math.max(tx, x0), Math.max(ty, y0), Math.min(x1, tx + 64), Math.min(y1, ty + 64),
           +!!tile?.ground, +!!original, cursor,
@@ -121,7 +120,7 @@ export class OilDrag {
       for (let j = 0; j < spans.length; j += 5) {
         const key = spans[j], count = spans[j + 1], lo = spans[j + 2], hi = spans[j + 3]
         const prev = layer.tiles.get(key), original = fresh?.get(key)
-        const slot = readOil(a, prev, original, lo, hi, batch, key)
+        const slot = readOil(a, layer, key, original, lo, hi)
         const contacts = spans[j + 4]
         if (split) {
           engine.splitOil(slot.ptr, contacts, count)
@@ -136,6 +135,7 @@ export class OilDrag {
         commitOil(slot, tile, hit, true, lo, hi)
         for (let k = 0; k < (hit >> 2) * 4; k += 4)
           setHeight(tile, a.film[k] * 8, a.film[k + 1], true)
+        if (hit >> 2) returnFilm(slot, tile, lo, hi)
       }
       if (!split) break
     }

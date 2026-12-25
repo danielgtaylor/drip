@@ -2,7 +2,7 @@ import { clamp, hasBristles, papers, type Brush, type Paper, type Point } from '
 import { N, SIDE, W, type Layer } from './paint.ts'
 import { displace, setHeight, Wake } from './oil.ts'
 import { engine, floats, prepare } from './kernel.ts'
-import { commitOil, oilScratch, oilShape, readOil } from './oil-tip.ts'
+import { commitOil, flushOil, oilScratch, oilShape, readOil } from './oil-tip.ts'
 
 // Each bundle stores extensive amounts. Changing size or shape redistributes
 // the same finite load over the new tip, without a refill from the palette.
@@ -76,7 +76,7 @@ export class PickupTip {
     // Reserve space for at most one eight-byte PickupHit per pixel.
     // Like ordinary bristles, this can safely interrupt an in-flight wash.
     prepare(paper)
-    const a = oilScratch(undefined, (right - left) * (bottom - top) * 8)
+    const a = oilScratch((right - left) * (bottom - top) * 8)
     const held = new Float64Array(floats.buffer, engine.pickupBuffer(0), bank.length)
     const release = new Float64Array(floats.buffer, engine.pickupBuffer(1), bundles)
     const bed = new Float32Array(floats.buffer, engine.pickupBuffer(2), N * 2)
@@ -108,7 +108,7 @@ export class PickupTip {
     engine.spreadPickup()
     for (const { key, ptr, n, lo, hi } of spans) {
       const prev = layer.tiles.get(key), field = this.bed.get(key)
-      const slot = readOil(a, prev, undefined, lo, hi, undefined, key)
+      const slot = readOil(a, layer, key, undefined, lo, hi)
       if (field) bed.set(field)
       else bed.fill(0)
       const hit = engine.exchangePickup(slot.ptr, ptr, n, +!!prev?.ground, +!!(prev?.stain || prev?.intercoat))
@@ -133,6 +133,7 @@ export class PickupTip {
     }
     engine.finishPickup()
     bank.set(held)
+    if (wake.count) flushOil()
     wake.flush(layer)
   }
 }

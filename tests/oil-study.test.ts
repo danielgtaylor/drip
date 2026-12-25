@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { tipBend } from '../src/bristles.ts'
 import { Stroke } from '../src/brush.ts'
-import { defaultBrush, defaultLight, type Brush } from '../src/materials.ts'
+import { defaultBrush, defaultLight, type Brush, type PaintTool } from '../src/materials.ts'
 import { fixedHeight, setOil } from '../src/oil.ts'
 import { Layer, M, N, OIL, W, offset } from '../src/paint.ts'
 import { renderTile } from '../src/render.ts'
@@ -73,6 +73,58 @@ test('a fast oil sweep and smaller pointer moves leave identical paint across ti
     const other = slow.tiles.get(key)!
     for (const field of ['data', 'oil', 'body', 'ground'] as const)
       assert.deepEqual(tile[field], other[field], `tile ${key} ${field}`)
+  }
+})
+
+test('one sweep matches single dabs over a wash, a wet coat and a set coat, with previews in between', () => {
+  const scene = () => {
+    const layer = new Layer(512, 128)
+    const row = (brush: Partial<Brush>, x: number, end: number, y: number) => {
+      const s = new Stroke(layer, { ...defaultBrush, ...brush }, 'paint', 'cold', 61)
+      s.to({ x, y, pressure: 1 })
+      s.to({ x: end, y, pressure: 1 })
+      s.finish()
+    }
+    // Wet oil up to a tile that begins with a set coat, and a wash that
+    // ends just short of a tile without any water.
+    row({ medium: 'oil', shape: 'flat', size: 80, load: 100, thickness: 100 }, 110, 170, 64)
+    setOil(layer)
+    row({ medium: 'oil', size: 60, color: '#d03a20' }, 60, 98, 64)
+    row({ size: 60, water: 90 }, 345, 352, 64)
+    return layer
+  }
+  const washMass = (layer: Layer) => {
+    let sum = 0
+    for (const { data, stain, intercoat } of layer.tiles.values())
+      for (let q = 0; q < N; q++) sum += data[q * 8 + M] + (stain?.[q * 5] ?? 0) + (intercoat?.[q * 5] ?? 0)
+    return sum
+  }
+  // These diameters give a spacing that is exactly representable, and
+  // no brush here places two dabs within one pixel.
+  const cases = [
+    ['paint', { size: 31.25, load: 30 }], ['paint', { size: 62.5, shape: 'flat', thickness: 0 }],
+    ['paint', { size: 125, pickup: 80 }], ['paint', { size: 31.25, contactVersion: undefined }],
+    ['paint', { size: 62.5, load: 0, pickupOnly: true }], ['smudge', { size: 50 }], ['smudge', { size: 100 }],
+  ] as [PaintTool, Partial<Brush>][]
+  for (const [tool, options] of cases) {
+    const sweep = (step: number) => {
+      const layer = scene(), pigment = washMass(layer)
+      const s = new Stroke(layer, { ...defaultBrush, medium: 'oil', shape: 'round', ...options }, tool, 'cold', 52)
+      for (let x = 0; x <= 512; x += step) {
+        s.to({ x, y: 64, pressure: 1 })
+        if (step === 1 && x % 64 === 8) s.preview().to({ x: x + 24, y: 80, pressure: 1 })
+      }
+      s.finish()
+      assert.ok(Math.abs(washMass(layer) / pigment - 1) < 1e-5, `${tool} ${JSON.stringify(options)} lost pigment`)
+      return layer.tiles
+    }
+    const fast = sweep(512), slow = sweep(1)
+    assert.deepEqual([...fast.keys()], [...slow.keys()])
+    for (const [key, tile] of fast)
+      for (const field of ['data', 'oil', 'ground', 'stain', 'intercoat', 'body'] as const) {
+        const a = tile[field], b = slow.get(key)![field]
+        assert.ok(a === b || a!.every((v, i) => v === b![i]), `${tool} ${JSON.stringify(options)} tile ${key} ${field}`)
+      }
   }
 })
 

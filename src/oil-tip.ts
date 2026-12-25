@@ -1,7 +1,7 @@
 import { engine, floats, oilSpace, prepare } from './kernel.ts'
 import { hairCount, tipBend, tuftCount } from './bristles.ts'
 import { clamp, index, papers, pools, type Brush, type Paper, type Point, type RGB } from './materials.ts'
-import { bodyCode, displace, setHeight, Wake } from './oil.ts'
+import { bodyCode, displace, SET, setHeight, Wake } from './oil.ts'
 import { Layer, N, SIDE, Tile, W } from './paint.ts'
 
 // The kernel also plays back the original, pre-impasto knife. The modern
@@ -9,35 +9,53 @@ import { Layer, N, SIDE, Tile, W } from './paint.ts'
 const shapes = { round: 0, flat: 1, filbert: 2, fan: 3, dry: 4, knife: 5, wash: 6 } as const
 export const oilShape = (shape: Brush['shape']) => shapes[shape as keyof typeof shapes]
 
-// A new object identifies each synchronous sweep. Nothing here holds a
-// reference to the layer, its preview, or the undo history.
-export type OilBatch = { cols: number }
+// The tiles under the brush stay in the kernel from one dab to the next.
+// A rolling square of slots follows the brush, even when one pointer sample
+// crosses the entire canvas. A slot is current while it holds the same tile
+// at the same revision, so previews, undo and water need not clear anything.
 const side = 4
-export const oilCacheWidth = side * SIDE
+const blank = -1, stale = -2 // Revisions of a missing tile and an unusable slot.
 const tileBytes = engine.oilSize()
 
-function tileBuffer(ptr: number) {
-  const view = (index: number, n: number) => new Float32Array(floats.buffer, engine.oilBuffer(ptr, index), n)
-  return {
-    ptr,
-    cells: view(0, N * 8),
-    oils: view(1, N * 4),
-    original: view(2, N),
-    ground: view(3, N * 6),
-    finishes: new Uint16Array(floats.buffer, engine.oilBuffer(ptr, 4), N),
-    batch: undefined as OilBatch | undefined,
-    key: -1,
-    revision: -1,
+class OilSlot {
+  ref?: WeakRef<Tile>
+  revision = stale
+  // The stroke's own record of the heights it found. See Stroke.original.
+  source?: Float32Array
+  // Rows that match the tile, or are newer than it.
+  lo = 0
+  hi = 0
+  // Whether those rows contain a set coat. No brush adds one.
+  set = false
+  // The tile, and its rows, that still wait for paint from this slot.
+  pending?: Tile
+  top = 0
+  bottom = 0
+  ptr = 0
+  cells!: Float32Array
+  oils!: Float32Array
+  original!: Float32Array
+  ground!: Float32Array
+  finishes!: Uint16Array
+
+  bind(ptr: number) {
+    const view = (index: number, n: number) => new Float32Array(floats.buffer, engine.oilBuffer(ptr, index), n)
+    this.ptr = ptr
+    this.cells = view(0, N * 8)
+    this.oils = view(1, N * 4)
+    this.original = view(2, N)
+    this.ground = view(3, N * 6)
+    this.finishes = new Uint16Array(floats.buffer, engine.oilBuffer(ptr, 4), N)
   }
 }
-type OilBuffer = ReturnType<typeof tileBuffer>
 
-function buffers(base: number, count: number) {
+function buffers(base: number, tiles = Array.from({ length: side * side }, () => new OilSlot())) {
   const view = (id: number, n: number) => new Float32Array(floats.buffer, engine.brushBuffer(id), n)
+  tiles.forEach((slot, i) => slot.bind(base + i * tileBytes))
   return {
     base,
-    contacts: base + count * tileBytes,
-    tiles: Array.from({ length: count }, (_, i) => tileBuffer(base + i * tileBytes)),
+    contacts: base + tiles.length * tileBytes,
+    tiles,
     hairs: view(0, 512),
     profile: view(1, 1025),
     tip: view(2, 1025),
@@ -52,71 +70,113 @@ function buffers(base: number, count: number) {
 let scratch: ReturnType<typeof buffers> | undefined
 let loadedPaste: Float32Array | undefined
 
-export function oilScratch(batch?: OilBatch, contactBytes = 0) {
-  const count = batch ? side * side : scratch?.tiles.length ?? 1
-  const base = oilSpace(tileBytes * count + contactBytes)
-  if (scratch?.hairs.buffer !== floats.buffer || scratch.base !== base || scratch.tiles.length < count)
-    scratch = buffers(base, count)
+export function oilScratch(contactBytes = 0) {
+  const base = oilSpace(tileBytes * side * side + contactBytes)
+  // Growing the memory replaces the views but keeps the paint. A larger
+  // water workspace moves the slots, and may have overwritten them.
+  if (scratch?.hairs.buffer !== floats.buffer || scratch.base !== base)
+    scratch = buffers(base, scratch?.base === base ? scratch.tiles : undefined)
   return scratch
 }
 
 type Scratch = ReturnType<typeof buffers>
 
-// Bound transfers to the rows covered by the brush. A fine line may
-// make dozens of dabs on the same tile in one input event.
 function copy(dest: Float32Array | Uint16Array, src: Float32Array | Uint16Array | undefined, lo: number, hi: number) {
   if (!src) dest.fill(0, lo, hi)
   else if (lo === 0 && hi === src.length) dest.set(src)
   else dest.set(src.subarray(lo, hi), lo)
 }
 
+// Read only the rows that the kernel doesn't have yet. A fine line may
+// make dozens of dabs on the same tile in one input event.
 export function readOil(
-  scratch: Scratch, tile: Tile | undefined, original: Float32Array | undefined,
-  lo: number, hi: number, batch: OilBatch | undefined, key: number,
+  scratch: Scratch, layer: Layer, key: number, original: Float32Array | undefined, lo: number, hi: number,
 ) {
-  let a = scratch.tiles[0]
-  if (batch) {
-    // A rolling square follows the brush, even when one pointer sample
-    // crosses the entire canvas. All writes go straight back to the tile.
-    const x = key % batch.cols, y = Math.floor(key / batch.cols)
-    a = scratch.tiles[(y % side) * side + x % side]
-    const revision = tile?.revision ?? -1
-    if (a.batch === batch && a.key === key && a.revision === revision) return a
-    a.batch = batch
-    a.key = key
+  const { cols } = layer, tile = layer.tiles.get(key)
+  const a = scratch.tiles[(Math.floor(key / cols) % side) * side + (key % cols) % side]
+  const revision = tile?.revision ?? blank
+  const moved = a.ref?.deref() !== tile
+  if (moved || a.revision !== revision || a.source !== original) {
+    writeOil(a)
+    if (moved) a.ref = tile && new WeakRef(tile)
     a.revision = revision
-    lo = 0
-    hi = N
+    a.source = original
+    a.lo = a.hi = lo
+    a.set = false
   }
-  copy(a.cells, tile?.data, lo * 8, hi * 8)
-  copy(a.oils, tile?.oil, lo * 4, hi * 4)
-  copy(a.finishes, tile?.body, lo, hi)
-  if (tile?.ground) copy(a.ground, tile.ground, lo * 6, hi * 6)
-  copy(a.original, original, lo, hi)
+  const read = (lo: number, hi: number) => {
+    copy(a.cells, tile?.data, lo * 8, hi * 8)
+    copy(a.oils, tile?.oil, lo * 4, hi * 4)
+    copy(a.finishes, tile?.body, lo, hi)
+    if (tile?.ground) copy(a.ground, tile.ground, lo * 6, hi * 6)
+    copy(a.original, original, lo, hi)
+    const body = tile?.body
+    if (!body || a.set) return
+    let bits = 0
+    for (let q = lo; q < hi; q++) bits |= body[q]
+    a.set = !!(bits & SET)
+  }
+  if (lo < a.lo) {
+    read(lo, a.lo)
+    a.lo = lo
+  }
+  if (hi > a.hi) {
+    read(a.hi, hi)
+    a.hi = hi
+  }
   return a
+}
+
+function writeOil(a: OilSlot) {
+  const tile = a.pending
+  if (!tile) return
+  a.pending = undefined
+  const lo = a.top, hi = a.bottom
+  copy(tile.data, a.cells, lo * 8, hi * 8)
+  copy(tile.oil!, a.oils, lo * 4, hi * 4)
+  if (tile.body) copy(tile.body, a.finishes, lo, hi)
+  if (tile.ground) copy(tile.ground, a.ground, lo * 6, hi * 6)
+  if (a.source) copy(a.source, a.original, lo, hi)
+}
+
+// Return the new paint to its tiles. A stroke does this once for each pen
+// sample, and before any other code reads or changes a tile.
+export function flushOil() {
+  if (scratch) for (const a of scratch.tiles) writeOil(a)
 }
 
 // The kernel's low bits indicate contact and a retained coat. The upper
 // bits count film pixels whose heights still need to pass through setHeight.
-export function commitOil(a: OilBuffer, tile: Tile, hit: number, coat: boolean, lo: number, hi: number) {
-  a.revision = tile.revision
-  if (hit >> 2) a.batch = undefined // The host still needs to move or uncover a wash.
-  copy(tile.data, a.cells, lo * 8, hi * 8)
+export function commitOil(a: OilSlot, tile: Tile, hit: number, coat: boolean, lo: number, hi: number) {
   tile.oil ??= new Float32Array(N * 4)
-  copy(tile.oil, a.oils, lo * 4, hi * 4)
   tile.raised = true
   if (coat) {
     tile.body ??= new Uint16Array(N)
-    copy(tile.body, a.finishes, lo, hi)
-    if (hit & 2) {
-      tile.ground ??= new Float32Array(N * 6)
-      copy(tile.ground, a.ground, lo * 6, hi * 6)
-    }
+    if (hit & 2) tile.ground ??= new Float32Array(N * 6)
   }
+  if (a.ref?.deref() !== tile) a.ref = new WeakRef(tile)
+  a.revision = tile.revision
+  a.top = a.pending ? Math.min(a.top, lo) : lo
+  a.bottom = a.pending ? Math.max(a.bottom, hi) : hi
+  a.pending = tile
+  // Film contacts leave the host to move or uncover a wash. A set coat
+  // needs the exact tile again if the next dab misses, see paintOil.
+  const film = hit >> 2
+  if (film || a.set) writeOil(a)
+  if (film) a.revision = stale
+}
+
+// Film contacts change only the cells of a tile, never its oil or finish.
+// Read those back once the host has moved the wash.
+export function returnFilm(a: OilSlot, tile: Tile, lo: number, hi: number) {
+  if (a.ref?.deref() !== tile) return
+  copy(a.cells, tile.data, lo * 8, hi * 8)
+  a.revision = tile.revision
+  a.lo = lo
+  a.hi = hi
 }
 
 type OilContact = {
-  batch?: OilBatch
   layer: Layer
   paper: Paper
   brush: Brush
@@ -151,15 +211,19 @@ type OilContact = {
   wake: Wake
 }
 
-// One call per dab. Never share mutable stroke state through WASM between
-// dabs: a preview, replay or another layer can use the same scratch space.
+// One call per dab. A preview, replay or another layer can use the same
+// scratch space, so the brush's own changing state goes in and out each time.
+// The tiles do stay in the kernel between dabs, with the stroke's record of
+// original heights and any paint not yet written back. Trust a slot only while
+// its tile, revision and original all match, as readOil checks, and call
+// flushOil() before any other code reads or changes a tile.
 export function paintOil(c: OilContact) {
   const { layer, brush, p, r, tx, ty, pressure, first, prior, charge, wake, localPickup } = c
   const { size, shape } = brush
   const blade = shape === 'knife'
   const load = brush.load * 0.01 * charge
   prepare(c.paper)
-  const a = oilScratch(c.batch)
+  const a = oilScratch()
   a.hairs.set(c.hairs)
   a.profile.set(c.profile)
   a.tufts.set(c.tufts)
@@ -190,13 +254,14 @@ export function paintOil(c: OilContact) {
   const my = strip ? Math.min(margin, Math.abs(ty) * r * strip + Math.abs(tx) * margin + 1) : margin
   const left = Math.max(0, Math.floor(p.x - mx)), right = Math.min(layer.width, Math.ceil(p.x + mx))
   const top = Math.max(0, Math.floor(p.y - my)), bottom = Math.min(layer.height, Math.ceil(p.y + my))
+  const wet: Parameters<typeof returnFilm>[] = []
   for (let y0 = top & ~63; y0 < bottom; y0 += SIDE) {
     const lo = Math.max(0, top - y0) * SIDE, hi = Math.min(SIDE, bottom - y0) * SIDE
     for (let x0 = left & ~63; x0 < right; x0 += SIDE) {
       const key = layer.key(x0, y0)
       const prev = layer.tiles.get(key)
       let original = c.original?.get(key)
-      const slot = readOil(a, prev, original, lo, hi, c.batch, key)
+      const slot = readOil(a, layer, key, original, lo, hi)
       const hit = engine.oilTile(
         slot.ptr, x0, y0, Math.max(left, x0), Math.max(top, y0), Math.min(right, x0 + SIDE), Math.min(bottom, y0 + SIDE),
         +!!prev?.ground, +!!(prev?.stain || prev?.intercoat || prev?.damp),
@@ -205,19 +270,21 @@ export function paintOil(c: OilContact) {
       // Only commit tiles where the hairs actually touched. This also
       // avoids creating undo copies, shadow work and GPU uploads on a miss.
       if (!hit) {
-        slot.batch = undefined
+        // The kernel records the height of a set coat before it finds
+        // that this dab can't rise above it. Forget that.
+        if (slot.set) slot.revision = stale
         continue
       }
       const tile = layer.touch(key)
       if (!tile.oil) c.bare?.add(key)
-      commitOil(slot, tile, hit, !!c.original, lo, hi)
       if (c.original) {
         if (!original || c.sharedOriginal?.get(key) === original) {
           original = original?.slice() ?? new Float32Array(N)
           c.original.set(key, original)
         }
-        copy(original, slot.original, lo, hi)
+        slot.source = original
       }
+      commitOil(slot, tile, hit, !!c.original, lo, hi)
       // The kernel leaves these heights uncommitted so setHeight sees
       // the old surface when a stain is sealed or uncovered.
       for (let k = 0; k < (hit >> 2) * 4; k += 4) {
@@ -241,9 +308,12 @@ export function paintOil(c: OilContact) {
         displace(tile, i, 1 - cover)
         setHeight(tile, i, next)
       }
+      if (hit >> 2) wet.push([slot, tile, lo, hi])
     }
   }
+  if (wake.count) flushOil()
   wake.flush(layer)
+  for (const contact of wet) returnFilm(...contact)
   if (brush.pickup === undefined) c.tufts.set(a.tufts)
   const picked = !!engine.brushPicked()
   if (localPickup && c.press) {

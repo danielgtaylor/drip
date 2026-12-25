@@ -1,4 +1,4 @@
-import { oilCacheWidth, paintOil, type OilBatch } from './oil-tip.ts'
+import { flushOil, paintOil } from './oil-tip.ts'
 import { bristleTip, liftTufts, spread, stainTufts, tuftCount } from './bristles.ts'
 import { WashTip, washBands } from './wash-tip.ts'
 import { Impasto } from './impasto.ts'
@@ -51,6 +51,7 @@ export class Smoother {
 }
 
 function oilAt(layer: Layer, x: number, y: number): Residue | undefined {
+  flushOil()
   const tile = layer.at(x, y)
   const i = offset(x, y)
   if (!tile?.oil || tile.data[i + OIL] <= 0.025 || (tile.body?.[i >> 3] ?? 0) & SET) return
@@ -221,6 +222,11 @@ export class Stroke {
 
   to(p: Point) {
     if (this.sculpt) return this.sculpt.to(p)
+    this.advance(p)
+    flushOil()
+  }
+
+  private advance(p: Point) {
     const a = this.last
     this.last = p
     if (!a) {
@@ -272,11 +278,6 @@ export class Stroke {
         this.remaining = this.spacing(a)
       } else this.dab(a, true)
     }
-    // Large smudges touch a deeper footprint than loaded bristles. Once
-    // wider than the rolling cache, copying just the covered rows is cheaper.
-    const smudging = this.tool === 'smudge' && this.brush.size <= oilCacheWidth
-    const batch = (this.localPickup || smudging) && this.brush.size >= 80 && this.remaining <= len
-      ? { cols: this.layer.cols } : undefined
     for (; this.remaining <= len;) {
       const t = this.remaining / len
       const q = { x: a.x + dx * t, y: a.y + dy * t, pressure: a.pressure + (p.pressure - a.pressure) * t }
@@ -296,7 +297,7 @@ export class Stroke {
       const step = this.spacing(q)
       const turn = this.distance === 0 ? 0 : (this.ty * oldTx - this.tx * oldTy) / step
       this.curve += (turn - this.curve) * 0.63
-      this.dab(q, false, 0, batch)
+      this.dab(q, false)
       this.remaining += step
       this.distance += step
     }
@@ -314,6 +315,7 @@ export class Stroke {
     if (this.localPickup && this.brush.dirty && this.last)
       this.residue = liftTufts(this.tufts, tuftCount(this.brush))
     if (this.tool === 'smudge' && this.last && this.lastContact) this.dab(this.last, false)
+    flushOil()
     this.pending = false
   }
 
@@ -353,7 +355,7 @@ export class Stroke {
   // Moving and widening contacts share the stroke's tangent and spacing
   // on both backends. A stationary tap stays on the CPU.
   movingOil?: (p: Point, prior?: number) => void
-  private dab(p: Point, first: boolean, prior = 0, batch?: OilBatch) {
+  private dab(p: Point, first: boolean, prior = 0) {
     if (this.contact) return this.contact(p, first, prior)
     if (!first && this.movingOil) return this.movingOil(p, prior)
     const { layer, brush, tool } = this
@@ -387,7 +389,6 @@ export class Stroke {
           brush,
           this.hairs,
           this.distance,
-          batch,
           this.original,
           this.bare,
           this.tip,
@@ -404,14 +405,16 @@ export class Stroke {
         const ripple = pullOil && oil && brush.smear === 'ripple'
         const comb = pullOil && !!brush.smear && !ripple
         const wet = !comb || (this.drag ??= new OilDrag()).drag(
-          layer, p, this.lastContact, r, strength, brush, this.hairs, this.distance, batch,
+          layer, p, this.lastContact, r, strength, brush, this.hairs, this.distance,
         )
-        if ((!comb && pullOil) || (pullWash && wet))
+        if ((!comb && pullOil) || (pullWash && wet)) {
+          flushOil()
           smudge(
             layer, p, this.lastContact, r, strength,
             ripple && shape === 'knife' ? 'round' : shape, this.hairs,
             comb || !pullOil, ripple, !pullWash,
           )
+        }
       }
       this.lastContact = p
       return
@@ -432,7 +435,7 @@ export class Stroke {
         this.metal += 0.1 * ((old[3] ?? 0) - this.metal)
       }
       const { deposited, bed, picked } = paintOil({
-        layer, brush, batch, paper: this.paper, p, first, press, pressure, prior, expansion, r,
+        layer, brush, paper: this.paper, p, first, press, pressure, prior, expansion, r,
         tx: this.tx, ty: this.ty, curve: this.curve, distance: this.distance, charge, bed: this.bed,
         ink: this.ink, metal: this.metal, hairs: this.hairs, profile: this.profile, tip: this.tip,
         tufts: this.tufts, localPickup: this.localPickup, bands: this.bands, singleColor: this.singleColor,

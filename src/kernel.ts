@@ -203,9 +203,12 @@ function reserve(end: number) {
   }
 }
 
-// A brush can interrupt a staged water tick. Place its temporary tiles
-// and contacts beyond the fluid workspace. The water solver can reuse
-// those bytes after the synchronous brush call finishes.
+// A brush can interrupt a staged water tick. Place its tiles and contacts
+// beyond the fluid workspace. The contacts are temporary, but oilScratch
+// keeps the tiles here between calls. Water can only take those bytes by
+// raising fluidEnd. That moves the address returned here, which makes
+// oilScratch start with empty slots. Never use this space for anything else:
+// it would silently corrupt the kept tiles.
 let fluidEnd = base
 export function oilSpace(bytes: number) {
   reserve(fluidEnd + bytes)
