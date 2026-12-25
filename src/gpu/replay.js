@@ -9,7 +9,7 @@ const sample = (e) => e.length === 4 || e.length === 6
 // benefits from GPU diffusion, even if the brush itself was a CPU brush.
 const level = (e) => !sample(e) && e[0] >= 32 && !e[1] && !e[2]
 
-export async function accelerate(studio, project, { extra, entries, clock }, { progress, signal, keepUndo = 0, states, stops }, total, movie) {
+export async function accelerate(studio, project, { extra, entries }, { progress, signal, keepUndo = 0 }, total, movie) {
   const last = project.log[project.log.length - entries.length - 1]
   const lastGPU = entries.findLastIndex((e) => e.gpu || e.events.some(level))
   if (lastGPU < 0 && !(extra.length && (last?.gpu || extra.some(level)))) return false
@@ -21,11 +21,7 @@ export async function accelerate(studio, project, { extra, entries, clock }, { p
   signal?.throwIfAborted()
   if (!ps || !fits(ps, studio.current.layer)) return false
   const keepFrom = entries.length - keepUndo
-  // The stain left on the brush is read back only for the first Undo step
-  // and for the states saved on the way.
-  const start = project.log.length - entries.length
-  const stains = new Set([keepFrom, ...Array.from(stops?.values() ?? [], (edits) => edits - start)].map((end) =>
-    entries.findLast((e, i) => i < end && e.command.kind === 'stroke' && e.command.tool === 'paint')))
+  const lastPaint = entries.findLast((e, i) => i < keepFrom && e.command.kind === 'stroke' && e.command.tool === 'paint')
   const { d } = ps
   let p,
     mirror,
@@ -83,13 +79,6 @@ export async function accelerate(studio, project, { extra, entries, clock }, { p
       mirror = undefined
       p = createPage(ps, layer, studio.paper)
     }
-    // Carry on from a saved page, unless something else came in between.
-    if (clock?.layer === layer) {
-      p.tick = clock.tick
-      // The page named its wet tiles for the step it was opened with.
-      p.wake()
-    }
-    clock = undefined
   }
   async function flow(e, gpu) {
     const [n, x, y] = e
@@ -120,9 +109,6 @@ export async function accelerate(studio, project, { extra, entries, clock }, { p
         if (pause) await pause
       }
     } else {
-      // The saved page would have counted these steps too, had it been dry.
-      if (clock && !studio.wet) clock = { ...clock, tick: clock.tick + n }
-      else clock = undefined
       for (let i = 0; i < n; i++) {
         if (!studio.wet) {
           done += n - i
@@ -145,7 +131,6 @@ export async function accelerate(studio, project, { extra, entries, clock }, { p
       if (p && p.layer !== l) await commit()
       const dry = entry.gpuBrush && entry.command.kind === 'dry' && l && ![...l.tiles.values()].some(t => t.oil)
       const gpu = l && entry.gpu && (dry || canDab(entry.command, l, !!entry.gpuBrush)) && eligible(l)
-      if (!gpu) clock = undefined
       if (p && !gpu) {
         await commit(false)
         mirror = p
@@ -188,7 +173,7 @@ export async function accelerate(studio, project, { extra, entries, clock }, { p
           if (j === release) {
             studio.finish()
             flush?.()
-            if (flush?.residue && (stains.has(entry) || index >= keepFrom) && !movie)
+            if (flush?.residue && (entry === lastPaint || index >= keepFrom) && !movie)
               studio.residue = await flush.residue()
             flush = undefined
           }
@@ -201,13 +186,6 @@ export async function accelerate(studio, project, { extra, entries, clock }, { p
       flush?.()
       flush = undefined
       done++
-      const edits = stops?.get(done)
-      if (edits) {
-        if (p) await commit(false)
-        const log = project.log.slice(0, edits)
-        await states.save(studio, { ...project, log }, p && { layer: p.layer, tick: p.tick }).catch(() => {})
-        check()
-      }
       const pause = tick(commandDelay)
       if (pause) await pause
     }

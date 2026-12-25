@@ -385,7 +385,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
   const drawing = useRef(false),
     untouchedExample = useRef(false),
     changed = useRef(false),
-    flowed = useRef(0)
+    flowed = useRef(false)
   const imageInput = useRef<HTMLInputElement>(null),
     projectInput = useRef<HTMLInputElement>(null)
   const file = useRef<HTMLDivElement>(null)
@@ -699,7 +699,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
         debt--
         steps++
         pending++
-        flowed.current++
+        flowed.current = true
       }
       schedule()
     }
@@ -779,25 +779,19 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
   // Install pagehide and the Mac quit hook in the same commit as the new
   // canvas. A quit immediately after a Finder import must save that copy.
   useLayoutEffect(() => {
-    let lastSnapshot = performance.now(), lastSave = lastSnapshot, steps = 0, unsnapped = false, cancelled = false
+    let lastSnapshot = performance.now(), lastSave = lastSnapshot, unsnapped = false, cancelled = false
     async function save(event?: Event) {
       if (off || faulted || shown !== studio || untouchedExample.current) return
       if (flowed.current && (event || performance.now() - lastSave >= 3800)) changed.current = true
       // Keep the portable log current throughout a wash. Reading pixels back
       // from a moving sheet can stall the next pen contact, so checkpoint it
       // less often. Still checkpoint on settling, pausing, hiding or quitting.
-      // A rebuilt Undo replays the water since a checkpoint, so count steps.
       const settled = !studio.wet || !!studio.future.length || !speed
       if (!changed.current && !(unsnapped && (event || settled)) && !(event && studio.live?.blocked)) return
       lastSave = performance.now()
-      steps += flowed.current
-      flowed.current = 0
-      const due = steps >= 500 && lastSave - lastSnapshot >= 10_000
-      const snapshot = !drawing.current && (Boolean(event) || settled || due)
-      if (snapshot) {
-        lastSnapshot = lastSave
-        steps = 0
-      }
+      flowed.current = false
+      const snapshot = !drawing.current && (Boolean(event) || settled || lastSave - lastSnapshot >= 60_000)
+      if (snapshot) lastSnapshot = lastSave
       unsnapped = !snapshot
       changed.current = !!studio.live?.blocked && !snapshot
       const live = studio.live
@@ -1106,7 +1100,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
       setExample(study)
       untouchedExample.current = !!study
       tried.current = undefined
-      flowed.current = 0
+      flowed.current = false
       changed.current = to instanceof File && !study
     } catch {
       if (!signal.aborted) message('Unable to open this painting. Your current painting is unchanged.', true)
