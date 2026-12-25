@@ -163,6 +163,13 @@
           if (stage === 5) contact(page, 'paint', 258, 105, 160)
           if (stage === 7) page.dry()
           for (let j = 0; j < 12; j++) {
+            if (stage === 6 && j === 8) {
+              // Undo and Redo between two readbacks.
+              const latest = await snapshot(page)
+              saved[i].restore(page)
+              latest.restore(page)
+              latest.dispose()
+            }
             // Force every tile through both passes on the reference page.
             if (page === dense) ps.d.queue.writeBuffer(page.flowTiles, 0, all.fill(page.tick + 1))
             page.step(stage < 2 ? { x: 0, y: 0 } : { x: .1, y: .88 })

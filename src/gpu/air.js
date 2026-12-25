@@ -1,4 +1,4 @@
-import { bind, dispatch } from './device.js'
+import { bind, dispatch, indirect } from './device.js'
 import { N } from '../paint.ts'
 
 const tileBytes = 4 * N
@@ -25,8 +25,8 @@ export function airField(d, ps, layer, alloc, base, traps, halo) {
         for (let x = left & ~63; x < right; x += 64) flow.keys.add(layer.key(x,y))
       flow.steps = lifetime
     },
-    advance(pass, count) {
-      dispatch(pass, ps.advance, flow.steps ? blowing : still, 1, 64, count)
+    advance(pass, count, wetTiles) {
+      indirect(pass, ps.advance, flow.steps ? blowing : still, wetTiles, 0)
       // Each face must see the same wind from both sides, across
       // workgroup boundaries too. Decay only after the transport pass.
       if (flow.steps) {

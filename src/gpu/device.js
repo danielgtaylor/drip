@@ -7,7 +7,7 @@ import flow from './flow.wgsl?raw'
 import shade from './shade.wgsl?raw'
 import uploadShader from './upload.wgsl?raw'
 import proof from './proof.wgsl?raw'
-import gather from './gather.wgsl?raw'
+import gatherView from './gather.wgsl?raw'
 import dab from './dab.wgsl?raw'
 import smudgeShader from './smudge.wgsl?raw'
 import overlay from './wetness.wgsl?raw'
@@ -118,7 +118,7 @@ export async function compile(d) {
     fragment: { module: fragment, entryPoint, targets: [{ format }] },
   })
   const [
-    [capture, advance, ordered, wet, fade],
+    [capture, gather, advance, ordered, wet, fade],
     [trace, lighting],
     [mark, pickup, reload, blot, smudge, nozzle, dryPaper],
     [tally, save, restore, compare, packChanges, flip, occupancy],
@@ -127,7 +127,7 @@ export async function compile(d) {
     present,
     wetness,
   ] = await Promise.all([
-    pipelines(d, flow, ['capture', 'advance', 'ordered', 'wet', 'fade']),
+    pipelines(d, flow, ['capture', 'gather', 'advance', 'ordered', 'wet', 'fade']),
     pipelines(d, shade, ['shadows', 'shade']),
     pipelines(d, dab + '\n' + smudgeShader, ['mark', 'pickup', 'reload', 'blot', 'smudge', 'nozzle', 'dryPaper']),
     pipelines(d, compact, ['tally', 'save', 'restore', 'compare', 'packChanges', 'flip', 'occupancy'], ''),
@@ -144,6 +144,7 @@ export async function compile(d) {
     format,
     upload,
     capture,
+    gather,
     advance,
     ordered,
     wet,
@@ -187,7 +188,7 @@ export function proofProgram(d) {
 }
 const gathers = new WeakMap()
 export function gatherProgram(d) {
-  if (!gathers.has(d)) gathers.set(d, pipelines(d, gather, ['gather'], common + '\n' + moved))
+  if (!gathers.has(d)) gathers.set(d, pipelines(d, gatherView, ['gather'], common + '\n' + moved))
   return gathers.get(d)
 }
 let shared

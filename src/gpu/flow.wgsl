@@ -106,28 +106,82 @@ fn distanceTo(t:vec4f)->i32{
 fn mixing(t:vec4f)->f32{return clamp(cfg.extra.y*(.84+1.62*t.z-.96*t.y),0.0,.38);}
 fn connected(c:Cell,d:f32)->bool{return (c.w>.12||d>.2)&&c.oil<.025;}
 
-// Copy only the endpoints of each 64-cell line. A workgroup owns
-// the entire line. The barrier separates all reads from all writes.
 @group(0) @binding(5) var<storage,read> traps: array<u32>;
 @group(0) @binding(6) var<storage,read_write> halo: array<Stored>;
+// The step that last moved water in each slot, followed by the first step
+// after the page itself last changed each tile (wake in page.js).
 @group(0) @binding(9) var<storage,read_write> flowing:array<atomic<u32>>;
+fn woken(slot:u32)->u32{return atomicLoad(&flowing[cfg.size.z*cfg.size.w+slot]);}
+// Water can only be where it was a step ago or where the page put it.
+fn recent(slot:u32)->bool{
+  let now=u32(cfg.extra.z);
+  return slot>0u && (atomicLoad(&flowing[slot])+1u>=now || woken(slot)>=now);
+}
+// Look for water in one of the 64 columns of a tile. Read four rows at a
+// time, or a dry column waits for 64 reads in turn.
+fn holdsWater(slot:u32,column:u32)->bool{
+  for(var i=slot*4096u+column;i<(slot+1u)*4096u;i+=256u){
+    let film=vec4f(state[i].w,state[i+64u].w,state[i+128u].w,state[i+192u].w);
+    let damp=vec4f(moisture[i],moisture[i+64u],moisture[i+128u],moisture[i+192u]);
+    if(any(film>vec4f(0))||any(damp>vec4f(0))){return true;}
+  }
+  return false;
+}
+var<workgroup> needed:u32;
+
+// Copy only the endpoints of each 64-cell line. A dry tile needs that just
+// for a neighbour whose water may arrive in this sweep. A tile that is
+// skipped keeps its old endpoints. So the page must name a tile when it adds
+// water there, or that water will not move, and also when it takes water
+// away, or a neighbour will draw paint from endpoints that are long gone.
 @compute @workgroup_size(64)
 fn capture(@builtin(global_invocation_id) id:vec3u){
   let base=(id.z+1u)*4096u;
   let dir=direction();
+  let corner=pixel(vec3u(0,0,id.z));
+  let before=slot(corner-dir);
+  let after=slot(corner+dir*64);
+  // 0 skips the tile, 1 only copies, 2 also looks for water.
+  if(id.x==0u){
+    needed=select(u32(recent(before)||recent(after)),2u,recent(id.z+1u));
+  }
+  let need=workgroupUniformLoad(&needed);
+  if(need==0u){return;}
   let a=base+select(id.x*64u,id.x,dir.y==1);
   let b=a+select(63u,4032u,dir.y==1);
   let h=(id.z+1u)*128u+id.x;
   halo[h]=state[a];
   halo[h+64u]=state[b];
+  if(need==1u){return;}
   // This sweep moves water by one cell. Wake the adjacent tile only
   // at a wet endpoint. Slot zero is the unused off-page sentinel.
-  let corner=pixel(vec3u(0,0,id.z));
-  if(state[a].w>0.0){atomicStore(&flowing[slot(corner-dir)],u32(cfg.extra.z));}
-  if(state[b].w>0.0){atomicStore(&flowing[slot(corner+dir*64)],u32(cfg.extra.z));}
-  for(var i=base+id.x;i<base+4096u;i+=64u){
-    if(state[i].w>0.0||moisture[i]>0.0){atomicStore(&flowing[id.z+1u],u32(cfg.extra.z));break;}
-  }
+  if(state[a].w>0.0){atomicStore(&flowing[before],u32(cfg.extra.z));}
+  if(state[b].w>0.0){atomicStore(&flowing[after],u32(cfg.extra.z));}
+  if(holdsWater(id.z+1u,id.x)){atomicStore(&flowing[id.z+1u],u32(cfg.extra.z));}
+}
+// List the tiles with water moved after one step or woken since another.
+// Keep them in page order, because neighbours share cached paper and paint.
+// The list starts with the sizes of two indirect dispatches. They cover each
+// tile with 64 lines or with 8x8 blocks.
+struct List { lines:array<u32,3>, blocks:array<u32,3>, moved:u32, woken:u32, slots:array<u32> }
+@group(0) @binding(12) var<storage,read_write> list:List;
+var<workgroup> found:array<u32,64>;
+fn wanted(k:u32)->bool{
+  return atomicLoad(&flowing[k+1u])>list.moved || woken(k+1u)>list.woken;
+}
+@compute @workgroup_size(64)
+fn gather(@builtin(local_invocation_index) lane:u32){
+  let count=cfg.size.z*cfg.size.w;
+  let share=(count+63u)/64u;
+  let end=min(count,(lane+1u)*share);
+  var n=0u;
+  for(var k=lane*share;k<end;k++){n+=u32(wanted(k));}
+  found[lane]=n;
+  workgroupBarrier();
+  n=0u;
+  for(var i=0u;i<lane;i++){n+=found[i];}
+  for(var k=lane*share;k<end;k++){if(wanted(k)){list.slots[n]=k;n++;}}
+  if(lane==63u){list.lines[2]=n;list.blocks[2]=n;}
 }
 // Wind belongs to the outgoing face. A neighbour uses this same
 // velocity for its incoming flux, so wind cannot create water or dye.
@@ -146,13 +200,12 @@ fn fade(@builtin(global_invocation_id) id:vec3u){
   let v=unpack2x16float(air[i])*.91;
   air[i]=select(0u,pack2x16float(v),abs(v.x)+abs(v.y)>.005);
 }
-var<workgroup> needed:u32;
+// A workgroup owns an entire line. The barrier separates all reads from
+// all writes.
 @compute @workgroup_size(64)
-fn advance(@builtin(global_invocation_id) id:vec3u){
+fn advance(@builtin(global_invocation_id) index:vec3u){
   let dir=direction();
-  // All lanes must take the same branch before the storage barrier.
-  if(id.x==0u){needed=atomicLoad(&flowing[id.z+1u]);}
-  if(workgroupUniformLoad(&needed)!=u32(cfg.extra.z)){return;}
+  let id=listed(index);
   let p=pixel(vec3u(vec2u(dir)*id.x+vec2u(dir.yx)*id.y,id.z));
   let valid=onPage(p);
   let i=(id.z+1u)*4096u+select(id.y*64u+id.x,id.x*64u+id.y,dir.y==1);
@@ -241,7 +294,7 @@ fn ordered(@builtin(global_invocation_id) id:vec3u){
 @group(0) @binding(7) var<storage,read_write> awake:atomic<u32>;
 @compute @workgroup_size(64)
 fn wet(@builtin(workgroup_id) tile:vec3u,@builtin(local_invocation_index) lane:u32){
-  for(var i=(tile.x+1u)*4096u+lane; i<(tile.x+2u)*4096u; i+=64u){
-    if(state[i].w>0.0||moisture[i]>0.0){atomicOr(&awake,1u);break;}
-  }
+  if(lane==0u){needed=u32(recent(tile.x+1u));}
+  if(workgroupUniformLoad(&needed)==0u){return;}
+  if(holdsWater(tile.x+1u,lane)){atomicOr(&awake,1u);}
 }

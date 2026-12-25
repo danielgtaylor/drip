@@ -121,6 +121,9 @@ export async function syncFilm(page, track = false) {
     page.flowed = false
     page.uploaded.clear()
     page.clearFlow()
+    // The next frame finds the tiles to light again by those stamps. Name
+    // them all, because a tile that has just dried is no longer active.
+    page.wake()
   }
   page.modified = new Set()
 }

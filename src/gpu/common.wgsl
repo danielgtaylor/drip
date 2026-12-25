@@ -24,6 +24,13 @@ fn encode(v:Cell)->Stored{
 fn pixel(id:vec3u)->vec2i{
   let t=tiles[id.z];return vec2i(vec2u(t%cfg.size.z,t/cfg.size.z)*64u+id.xy);
 }
+// The tiles of an indirect dispatch, listed by gather in flow.wgsl. This is
+// a uniform because lighting already binds the eight storage buffers that
+// every device allows.
+@group(0) @binding(13) var<uniform> wetTiles: array<vec4u,1024>;
+fn listed(id:vec3u)->vec3u{
+  let k=id.z+8u;return vec3u(id.xy,wetTiles[k>>2u][k&3u]);
+}
 fn onPage(p:vec2i)->bool {return all(vec2u(p)<cfg.size.xy);}
 fn slot(p:vec2i)->u32{
   if(!onPage(p)){return 0u;}

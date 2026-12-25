@@ -1,7 +1,7 @@
 import { airField } from './air.js'
 import { incline, runBytes } from './incline.js'
 import { packRuns, read } from './film.js'
-import { bind, dispatch, params, textureData, rigData, taps } from './device.js'
+import { bind, dispatch, indirect, params, textureData, rigData, taps } from './device.js'
 import { pen } from './pen.js'
 import { papers, defaultWater } from '../materials.ts'
 import { showIntercoat, showThrough } from '../oil.ts'
@@ -76,14 +76,21 @@ export function createPage(ps, l, id, printing = false, keys) {
   const paper = paperBuffer(d, id),
     tiles = init('tile tables', table)
   const base = { 0: cfg, 1: state, 2: damp, 3: paper, 4: tiles }
-  const flowTiles = alloc('flow tiles', (count + 1) * 4)
+  // Which step last moved water in each tile, then calls from wake().
+  const flowTiles = alloc('flow tiles', (2 * count + 1) * 4)
+  // The tiles to run next. Its fixed size in common.wgsl has room for more
+  // tiles than fit in the largest paint buffer.
+  const wetTiles = alloc('wet tiles', 16384, STORAGE | UNIFORM | COPY_DST | COPY_SRC | GPUBufferUsage.INDIRECT)
+  const calls = new Uint32Array(count)
+  let called = false
   const transport = { ...base, 9: flowTiles }
   const capture = bind(d, ps.capture, { 0: cfg, 1: state, 2: damp, 4: tiles, 6: halo, 9: flowTiles })
-  const air = airField(d, ps, l, alloc, transport, traps, halo)
+  const gather = bind(d, ps.gather, { 0: cfg, 9: flowTiles, 12: wetTiles })
+  const air = airField(d, ps, l, alloc, { ...base, 13: wetTiles }, traps, halo)
   const ordered = bind(d, ps.ordered, transport)
   const list = alloc('drips', runBytes)
   const flag = alloc('wet', 4)
-  const check = bind(d, ps.wet, { 1: state, 2: damp, 7: flag })
+  const check = bind(d, ps.wet, { 0: cfg, 1: state, 2: damp, 7: flag, 9: flowTiles })
   const settings = alloc('lighting', 64, UNIFORM | COPY_DST),
     rays = alloc('shadow rays', 48 * 32, UNIFORM | COPY_DST)
   const rig = alloc('reflections', (2 * 65536 + 8192) * 4)
@@ -105,9 +112,32 @@ export function createPage(ps, l, id, printing = false, keys) {
     // Includes smudges that pull wash outside the oil footprint.
     p.dirty = true
     touched = union(touched, [left, top, right, bottom])
-    if (!p.modified) return
+    const reached = []
     for (let y = top & ~63; y < bottom; y += 64)
-      for (let x = left & ~63; x < right; x += 64) p.modified.add(l.key(x, y))
+      for (let x = left & ~63; x < right; x += 64) reached.push(l.key(x, y))
+    wake(reached)
+    if (p.modified) for (const k of reached) p.modified.add(k)
+  }
+  // The flow passes follow water from tile to tile by themselves. Name every
+  // tile whose water changes in any other way. If it was added, it will not
+  // move otherwise. If it was removed, the line endpoints still hold it, and
+  // paint would flow out of them into the next wash beside that tile.
+  function wake(keys) {
+    const step = (p.tick & 0xffffff) + 1
+    if (keys) for (const k of keys) calls[k] = step
+    else calls.fill(step)
+    called = true
+  }
+  function sendCalls() {
+    if (called) d.queue.writeBuffer(flowTiles, 4 * (count + 1), calls)
+    called = false
+  }
+  // List the tiles with water that moved after one step, or that were woken
+  // since another, and how many workgroups to run on each.
+  function collect(pass, after, woken = 0xffffffff) {
+    sendCalls()
+    d.queue.writeBuffer(wetTiles, 0, new Uint32Array([1, 64, 0, 8, 8, 0, after, woken]))
+    dispatch(pass, ps.gather, gather, 1)
   }
   const brush = printing ? null : pen(d, ps, l, { base, traps, mark, air }, id)
   // The zoomed view draws less often than the sheet. Collect what changed
@@ -163,6 +193,8 @@ export function createPage(ps, l, id, printing = false, keys) {
       p.modified = null
       p.wet = wet
       p.serial++
+      d.queue.writeBuffer(flowTiles, 0, new Uint32Array(count + 1))
+      wake()
       change.whole = shadeAll = p.dirty = true
     },
     present,
@@ -174,7 +206,10 @@ export function createPage(ps, l, id, printing = false, keys) {
     checkWet,
     close,
     upload,
+    wake,
     oilWrite(keys, mixed) {
+      // Displaced water can land outside the tiles under the brush.
+      if (mixed) wake()
       if (mixed && p.wet) change.whole = shadeAll = true
       if (mixed && p.modified) for (const k of keys) p.modified.add(k)
       reserveOil(keys, true, mixed)
@@ -193,6 +228,9 @@ export function createPage(ps, l, id, printing = false, keys) {
     light,
     reflect,
     shadeAll = false,
+    moved = false, // water steps since the last frame
+    shown = 0,
+    area = 0, // what the lighting uniforms cover: sheet, contact or wet tiles
     trace = true,
     touched // wash contacts since the last frame: left, top, right, bottom
   const oilSlots = new Map()
@@ -240,7 +278,7 @@ export function createPage(ps, l, id, printing = false, keys) {
     if (hidden && buried.size === 24) light = undefined
     if (hidden) buried = grow(buried, 24)
     if (!shading)
-      shading = bind(d, ps.shade, { ...base, 0: settings, 5: oils, 6: rig, 7: mask, 9: texture, 10: buried })
+      shading = bind(d, ps.shade, { ...base, 0: settings, 5: oils, 6: rig, 7: mask, 9: texture, 10: buried, 13: wetTiles })
     return hidden
   }
   function upload(keys) {
@@ -329,6 +367,11 @@ export function createPage(ps, l, id, printing = false, keys) {
     p.tick = l.phase
     p.wet = l.active.size > 0
     p.serial++
+    // Undo and CPU brushes can also have taken water away, on any tile.
+    wake()
+    // Steps are counted from here again.
+    shadeAll ||= moved
+    shown = p.tick
     if (l.runs.length) d.queue.writeBuffer(list, 0, packRuns(l.runs))
     else d.queue.writeBuffer(list, 0, new Uint32Array(4))
   }
@@ -336,7 +379,7 @@ export function createPage(ps, l, id, printing = false, keys) {
   function step(angle, water = defaultWater) {
     p.flowed = true
     const tick = p.tick++
-    shadeAll = p.dirty = true
+    moved = p.dirty = true
     const { x, y } = angle,
       g = Math.hypot(x, y),
       drive = 0.15 / Math.max(1, Math.abs(x) + Math.abs(y))
@@ -360,11 +403,14 @@ export function createPage(ps, l, id, printing = false, keys) {
       ),
     )
     const enc = d.createCommandEncoder()
-    if (g > 0.08 && !flow) flow = incline(d, ps.inclination, base, count, alloc, list, traps, flowTiles)
+    if (g > 0.08 && !flow) flow = incline(d, ps.inclination, base, count, alloc, list, traps, flowTiles, wetTiles)
     enc.clearBuffer(list, 0, g > 0.08 && water.drips ? 4 : 8)
+    // Only wet tiles measure their pools again. The rest must read as empty.
+    if (g > 0.08) enc.clearBuffer(flow.pools)
     const pass = enc.beginComputePass()
     dispatch(pass, ps.capture, capture, 1, 1, count)
-    air.advance(pass, count)
+    collect(pass, tick & 0xffffff)
+    air.advance(pass, count, wetTiles)
     if (rate > 0) {
       const lines = Math.ceil((phase & 1 ? w : h) / 32)
       dispatch(pass, ps.ordered, ordered, lines)
@@ -376,6 +422,7 @@ export function createPage(ps, l, id, printing = false, keys) {
   }
   async function checkWet() {
     const serial = p.serial
+    sendCalls()
     const enc = d.createCommandEncoder()
     enc.clearBuffer(flag)
     const pass = enc.beginComputePass()
@@ -405,11 +452,14 @@ export function createPage(ps, l, id, printing = false, keys) {
     frame = requestAnimationFrame(settleFrame)
   }
   function present(next, edits) {
-    let x0 = 0, y0 = 0, nx = 8, ny = 8, nz = slots
+    let x0 = 0, y0 = 0, nx = 8, ny = 8, nz = slots, rect = false
     // A wash contact on still water changes nothing beyond its own cells
     // and the slopes beside them. Any other pending change needs a full pass.
-    const local = touched && !shadeAll && !trace && !printing && !edits?.length && light === next
-    if (touched && !local) shadeAll = true
+    const only = !shadeAll && !trace && !printing && !edits?.length && light === next
+    const local = touched && !moved && only
+    // Water that moved only relights its own tiles, and those of contacts.
+    const flowing = moved && only
+    if ((touched || moved) && !local && !flowing) shadeAll = true
     if (touched) change.area = union(change.area, touched)
     if (light !== next || (trace && !edits?.length)) change.whole = true
     if (local) {
@@ -419,6 +469,7 @@ export function createPage(ps, l, id, printing = false, keys) {
       nx = Math.ceil((Math.min(w, right + 8) - x0) / 8)
       ny = Math.ceil((Math.min(h, bottom + 8) - y0) / 8)
       nz = 1
+      rect = true
     } else if (edits?.length) {
       let left = l.cols, right = 0, top = Math.ceil(h / 64), bottom = 0
       for (const key of edits) {
@@ -439,6 +490,7 @@ export function createPage(ps, l, id, printing = false, keys) {
         nx = Math.ceil((right - left) / 8)
         ny = Math.ceil((bottom - top) / 8)
         nz = 1
+        rect = true
       }
     }
     if (light !== next) {
@@ -461,6 +513,7 @@ export function createPage(ps, l, id, printing = false, keys) {
           region,
         ),
       )
+      area = 0
       d.queue.writeBuffer(rays, 0, paths.buffer)
       if (!reflect || reflect.polish !== light.polish || reflect.environment !== light.environment) {
         d.queue.writeBuffer(rig, 0, rigData(light))
@@ -472,6 +525,8 @@ export function createPage(ps, l, id, printing = false, keys) {
       region[3] = y0
       d.queue.writeBuffer(settings, 48, region)
     }
+    const covers = flowing ? 2 : +(rect && !shadeAll)
+    if (area !== covers) d.queue.writeBuffer(settings, 44, new Float32Array([(area = covers)]))
     p.frame++
     const enc = d.createCommandEncoder()
     const draw = enc.beginComputePass()
@@ -482,11 +537,15 @@ export function createPage(ps, l, id, printing = false, keys) {
       trace = p.dirty = false
       return
     }
-    if (shadeAll) dispatch(draw, ps.shade, shading, 8, 8, slots)
+    if (flowing) {
+      collect(draw, shown, shown)
+      indirect(draw, ps.shade, shading, wetTiles, 12)
+    } else if (shadeAll) dispatch(draw, ps.shade, shading, 8, 8, slots)
     else dispatch(draw, ps.shade, shading, nx, ny, nz)
     draw.end()
     display(enc)
-    trace = shadeAll = p.dirty = false
+    shown = p.tick & 0xffffff
+    trace = shadeAll = moved = p.dirty = false
     touched = undefined
     if (settle) {
       clearTimeout(pause)

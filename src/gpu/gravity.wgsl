@@ -36,7 +36,8 @@ fn rate(p:vec2i,c:Cell)->f32 {
 
 var<workgroup> totals:array<vec2f,64>;
 @compute @workgroup_size(8,8)
-fn plan(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32){
+fn plan(@builtin(global_invocation_id) index:vec3u,@builtin(local_invocation_index) lane:u32){
+  let id=listed(index);
   let i=(id.z+1u)*4096u+id.y*64u+id.x;
   let p=pixel(id);
   let c=readCell(i);
@@ -78,9 +79,9 @@ fn pour(id:vec3u,parity:u32){
   storeCell(j,Cell(b.w+w,b.m+m,b.r+d.x,b.g+d.y,b.b+d.z,b.flakes+d.w,b.bound,b.oil));
 }
 @compute @workgroup_size(8,8)
-fn even(@builtin(global_invocation_id) id:vec3u){pour(id,slope.first);}
+fn even(@builtin(global_invocation_id) id:vec3u){pour(listed(id),slope.first);}
 @compute @workgroup_size(8,8)
-fn odd(@builtin(global_invocation_id) id:vec3u){pour(id,1u-slope.first);}
+fn odd(@builtin(global_invocation_id) id:vec3u){pour(listed(id),1u-slope.first);}
 
 // Separate the pressure map from the much smaller list of active
 // channels. Only peaks that collect enough liquid can become outlets.
