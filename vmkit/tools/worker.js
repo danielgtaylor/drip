@@ -9,6 +9,7 @@ const urls = new Map(config.manifest.map(([file, integrity]) =>
   [file === 'index.html' ? base : new URL(file, base).href, integrity]))
 
 let preparing
+let since = 0
 async function fill() {
   const cache = await caches.open(current)
   const saved = new Set((await cache.keys()).map(req => req.url))
@@ -21,9 +22,13 @@ async function fill() {
   await cache.addAll(missing.map(([url, integrity]) =>
     new Request(url, { cache: 'no-cache', redirect: 'error', integrity })))
 }
-// Windows can ask during a slow repair. Share it instead of starting another.
+// Windows can ask during a slow repair. Share it instead of starting another,
+// but not for long: a download can hang on Wi-Fi that never answers.
 function prepare() {
-  return preparing ??= fill().finally(() => { preparing = undefined })
+  if (preparing && Date.now() - since < 60000) return preparing
+  since = Date.now()
+  const run = preparing = fill().finally(() => { if (preparing === run) preparing = undefined })
+  return run
 }
 async function retire() {
   const keys = await caches.keys()
