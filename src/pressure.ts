@@ -136,7 +136,7 @@ export class BrushPressure {
     return level < 0.5 ? 0.05 + (base - 0.05) * 2 * level : base + (1 - base) * (2 * level - 1)
   }
 
-  // AppKit sends force separately from movement, including when stationary.
+  // AppKit and Safari send force separately from movement, even at rest.
   // Only an actual trackpad event can select this source. A mouse pointer's
   // ordinary pressure field is often a constant 0.5.
   press(force: number, time: number) {
@@ -212,31 +212,81 @@ export function tabletSample() {
   return native && performance.now() - native[1] < 75 ? native : undefined
 }
 
-// Listen once per drawing surface. Safari can expose trackpad changes on its
-// own. The Mac app supplies the normalized single-stage AppKit stream instead.
+// Safari announces a pressure-capable click just before mouse down. Limit
+// that hint to the next press on the same drawing surface.
+const forceBegins = new WeakMap<EventTarget, number>()
+function safariForce() {
+  return !window.webkit?.messageHandlers?.save && 'webkitForce' in MouseEvent.prototype
+}
+
+export function pressureStart(e: PointerEvent, mode: PressureMode) {
+  // Cancelling pointerdown suppresses the mouse events carrying webkitForce.
+  // In Safari Auto mode we cancel mousedown instead.
+  if (mode !== 'auto' || e.pointerType !== 'mouse' || e.button !== 0 || !safariForce()) {
+    e.preventDefault()
+    return window.dripForce
+  }
+  if (!e.currentTarget) return
+  const began = forceBegins.get(e.currentTarget)
+  forceBegins.delete(e.currentTarget)
+  if (began !== undefined && performance.now() - began < 150) return null
+}
+
+// The Mac app supplies the normalized single-stage AppKit stream instead.
 export function listenForForce(el: HTMLElement, apply: (value: number, time: number) => void) {
   const native = (e: Event) => apply((e as CustomEvent<number>).detail, e.timeStamp)
-  const begin = (e: Event) => e.preventDefault()
-  const change = (e: Event) => {
-    const raw = (e as MouseEvent & { webkitForce: number }).webkitForce
+  const controller = new AbortController()
+  const options = { signal: controller.signal }
+  window.addEventListener('drip-force', native, options)
+  if (safariForce()) {
     const {
-      WEBKIT_FORCE_AT_MOUSE_DOWN: click,
-      WEBKIT_FORCE_AT_FORCE_MOUSE_DOWN: deep,
+      WEBKIT_FORCE_AT_MOUSE_DOWN: click = 1,
+      WEBKIT_FORCE_AT_FORCE_MOUSE_DOWN: deep = 2,
     } = MouseEvent as typeof MouseEvent & {
-      WEBKIT_FORCE_AT_MOUSE_DOWN: number
-      WEBKIT_FORCE_AT_FORCE_MOUSE_DOWN: number
+      WEBKIT_FORCE_AT_MOUSE_DOWN?: number
+      WEBKIT_FORCE_AT_FORCE_MOUSE_DOWN?: number
     }
-    const value = trackpadForce(raw, click, deep)
-    if (value !== undefined) apply(value, e.timeStamp)
-  }
-  window.addEventListener('drip-force', native)
-  if (!window.webkit?.messageHandlers?.save) {
-    el.addEventListener('webkitmouseforcewillbegin', begin)
-    window.addEventListener('webkitmouseforcechanged', change)
+    el.addEventListener('webkitmouseforcewillbegin', e => {
+      e.preventDefault() // Suppress Look Up on the drawing surface.
+      forceBegins.set(el, performance.now())
+    }, options)
+    // A late announcement must not prime the next click.
+    const reset = () => forceBegins.delete(el)
+    el.addEventListener('pointerup', reset, options)
+    el.addEventListener('pointercancel', reset, options)
+    let changedAt: number | undefined
+    let changedForce: number | undefined
+    const change = (e: Event) => {
+      const mouse = e as MouseEvent & { webkitForce: number }
+      const raw = mouse.webkitForce
+      // WebKit can report zero while leaving a deep click, even when the
+      // finger is still pressing. Wait for the next in-range reading.
+      if (raw < click) return
+      // Ordinary clicks can report exactly the click threshold. Only a
+      // dedicated force event can identify that as real light pressure.
+      if (e.type === 'mousedown' || e.type === 'mousemove') {
+        if (!(mouse.buttons & 1) || raw <= click) return
+      } else if (e.type === 'webkitmouseforcechanged') {
+        changedAt = e.timeStamp
+        changedForce = raw
+      } else if (changedAt === e.timeStamp && changedForce === raw) {
+        // A force down/up may repeat the same sample. Smooth it only once.
+        return
+      }
+      const value = trackpadForce(raw, click, deep)
+      if (value !== undefined) apply(value, e.timeStamp)
+    }
+    el.addEventListener('mousedown', e => {
+      if (e.button !== 0) return
+      e.preventDefault()
+      change(e)
+    }, options)
+    // WebKit checks for listeners separately at both force-click transitions.
+    for (const type of ['webkitmouseforcechanged', 'webkitmouseforcedown', 'webkitmouseforceup', 'mousemove'])
+      window.addEventListener(type, change, options)
   }
   return () => {
-    window.removeEventListener('drip-force', native)
-    el.removeEventListener('webkitmouseforcewillbegin', begin)
-    window.removeEventListener('webkitmouseforcechanged', change)
+    controller.abort()
+    forceBegins.delete(el)
   }
 }

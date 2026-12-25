@@ -148,6 +148,36 @@ export function invalidate(layer: Layer, raisedOnly = false) {
   }
 }
 
+// Only visit patterned pixels, after shading. Both repeats divide SIDE.
+// Pair a light edge with a dark one so the guide works over ink and bare
+// paper. Match wetness.wgsl. Bits 0–2 mark the shape, 3–5 its light half.
+const rising = 1, falling = 2, spots = 4
+const wetMarks: number[] = []
+for (let y = 0; y < SIDE; y++)
+  for (let x = 0; x < SIDE; x++) {
+    const up = (x + y) & 31, down = (x - y) & 31
+    const dx = (x & 15) - 7.5, dy = (y & 15) - 7.5
+    const dot = dx * dx + dy * dy < 16
+    const mask = (up < 8 ? rising : 0) | (down < 8 ? falling : 0) | (dot ? spots : 0)
+    const light = (up < 4 ? rising : 0) | (down < 4 ? falling : 0) | (dot && dy < 0 ? spots : 0)
+    if (mask) wetMarks.push(((y * SIDE + x) << 6) | (light << 3) | mask)
+  }
+function patternWetness(pixels: Uint8ClampedArray, tile: Tile) {
+  for (const mark of wetMarks) {
+    const i = mark >> 6, at = i * 4
+    const alpha = pixels[at + 3]
+    if (!alpha) continue
+    // wetness() emits full blue for the entire wash gradient, 32 for set oil.
+    const pattern = pixels[at + 2] !== 255 ? falling : tile.data[i * STRIDE + W] >= 0.3 ? rising : spots
+    if (!(mark & pattern)) continue
+    const light = mark & (pattern << 3)
+    pixels[at] = light ? 249 : 20
+    pixels[at + 1] = light ? 252 : 31
+    pixels[at + 2] = light ? 255 : 53
+    pixels[at + 3] = Math.min(220, alpha * 2)
+  }
+}
+
 export function paintChanges(
   layer: Layer,
   ctx: CanvasRenderingContext2D,
@@ -155,9 +185,19 @@ export function paintChanges(
   light: Light,
   deadline = Infinity,
   wetness?: CanvasRenderingContext2D,
+  unmapped?: Set<number>,
 ) {
-  if (!layer.changed.size) return
+  if (!layer.changed.size && !unmapped?.size) return
   const img = ctx.createImageData(SIDE, SIDE)
+  function guide(tile: Tile, key: number) {
+    if (!wetness) return
+    if (layer.active.has(key) || tile.body) {
+      engine.wetness(tile.damp ? 1 : 0, tile.body ? 1 : 0)
+      img.data.set(pixelBytes)
+      patternWetness(img.data, tile)
+      wetness.putImageData(img, tile.x, tile.y)
+    } else wetness.clearRect(tile.x, tile.y, SIDE, SIDE)
+  }
   const paint = (key: number) => {
     const tile =
       layer.tiles.get(key) ?? new Tile((key % layer.cols) * SIDE, Math.floor(key / layer.cols) * SIDE, empty)
@@ -171,11 +211,8 @@ export function paintChanges(
     if (m) ctx.putImageData(img, tile.x, tile.y, x, y, right - x, bottom - y)
     else ctx.putImageData(img, tile.x, tile.y)
     if (wetness) {
-      if (layer.active.has(key) || tile.body) {
-        engine.wetness(tile.damp ? 1 : 0, tile.body ? 1 : 0)
-        img.data.set(pixelBytes)
-        wetness.putImageData(img, tile.x, tile.y)
-      } else wetness.clearRect(tile.x, tile.y, SIDE, SIDE)
+      unmapped?.delete(key)
+      guide(tile, key)
     }
   }
   for (const [key, edit] of layer.direct)
@@ -189,5 +226,17 @@ export function paintChanges(
     if ((batch++ & 7) === 0 && performance.now() >= deadline) break
     paint(key)
     layer.changed.delete(key)
+  }
+  // On activation or a layer switch the guide needs only the wetness
+  // inputs, without touching the paint canvas, lighting or shadow cache.
+  if (wetness && unmapped) for (const key of unmapped) {
+    if ((batch++ & 7) === 0 && performance.now() >= deadline) break
+    unmapped.delete(key)
+    const tile = layer.tiles.get(key)
+    if (!tile) continue
+    floats.set(tile.data, cellPtr)
+    if (tile.damp) floats.set(tile.damp, dampPtr)
+    if (tile.body) finishes.set(tile.body)
+    guide(tile, key)
   }
 }

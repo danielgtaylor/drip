@@ -22,6 +22,7 @@ export function loadProfile(b: Brush, load?: OilLoad) {
     const light = (c: number) => Math.round(255 * Math.exp(-load![j+c] / v))
     return {
       amount: clamp(v / capacity),
+      metal: v ? clamp(load![j+4] / v) : 0,
       color: v ? `rgb(${light(1)}, ${light(2)}, ${light(3)})` : 'transparent',
     }
   })

@@ -99,17 +99,28 @@
     studio.live = live
     try {
       const brush = { ...defaultBrush, medium: 'oil', size: 270, color: '#ff5600' }
+      // A tap commits on lift. Its single CPU dab must reach the GPU page.
+      const point = { x: 500, y: 384 }
+      await live.act({ kind: 'stroke', tool: 'paint', brush, seed: 71 })
+      for (const pressure of [.1, .65, .15]) await live.draw({ ...point, pressure })
+      if (studio.current.layer.tiles.size) throw Error('Oil stamped before the brush moved or lifted')
+      await live.finish()
+      studio.render()
+      await checkCoverage(studio)
+      await live.undo()
+
       await live.act({ kind: 'stroke', tool: 'paint', brush, seed: 782 })
       if (!studio.activeStroke.movingOil) throw Error('Oil acceleration unavailable')
-      // The initial press needs a CPU upload. Once moving, the brush
-      // returns tiles in batches. Render between batches to catch gaps.
+      // Start with a one-pixel nudge and a squeeze before the first full
+      // step. Render between batches of returned tiles to catch gaps.
+      await live.draw({ x: 189, y: 105, pressure: .15 })
+      await live.draw({ x: 190, y: 105, pressure: .15 })
       for (let i = 0; i <= 144; i++) {
         const t = i / 144, angle = 6 * Math.PI * t
         const x = 190 + 772 * t - 110 * Math.sin(angle)
         const y = 205 + 358 * t - 100 * Math.cos(angle)
         await live.draw({ x, y, pressure: .65 })
         if (i % 3 === 0) studio.render()
-        if (i === 0) await checkCoverage(studio)
       }
       await live.finish()
       document.body.append(studio.composite())

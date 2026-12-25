@@ -11,11 +11,13 @@ Paint with watercolors that run down the page, drag a palette knife through wet 
 On your first visit, drag on the lake, start with blank paper or open **Examples**. You can also find the eight studies in the title menu alongside **New painting**. Try changing the light, tilt and drying speed freely. Your first stroke saves a copy with those settings in **My paintings**.
 
 - **Rainfall** shows what happens when a wash reaches damp paper. Change the tilt while the water is moving, then use **Dry** to stop it.
-- **Carry** lets you pick up wet blue with a yellow brush. Watch the green fade back to yellow as you paint. The brush preview shows the color left on the tip. Tap **Rinse** for clean yellow.
-- **Spillway** lets you guide water around raised oil strokes. Try adding a little more with **Wet**.
+- **Carry** lets you pick up wet blue with a yellow brush. Watch the green fade back to yellow as you paint. Tap the pigment strip beside **Rinse** to compare two sample strokes without changing the brush. Tap **Rinse** for clean yellow.
+- **Spillway** lets you guide water around raised oil strokes. Try adding a little more with **Wet**. Turn on **Show wetness** (V) to see water, damp paper and set oil on the active layer. Select another layer to check it. The guide stays out of exports.
 - **Gilt** shows how metal catches the light. Drag the lamp under **Light** and watch the reflections shift.
 
 Use a pen, fingertip, trackpad or mouse. With a mouse, slow down for a fuller stroke or flick to taper. Pinch to zoom and use two fingers to pan, or hold Space and drag. Use **Fit canvas** to see the whole sheet again. After your first pen stroke, Drip offers to reserve fingers for pan and zoom so you can rest your hand on the screen. You can change **Draw with pen only** in **Brush settings** at any time. Open **Studio guide** in the title menu for more controls.
+
+Try a stroke under **Brush pressure** to estimate its width at the current zoom. In Oil, open **Tips** to compare the effects of Thickness, Load and Body on the same stroke.
 
 On a phone, tap **Brush** and choose a swatch to go straight back to painting. Swipe up or down to scroll the controls and drag sideways on a slider to adjust it. Tap its number to type a value. Double-tap the track to reset it. **Peel mask** appears beside **Brush** while the current layer has masking fluid. A new phone canvas defaults to 4 × 3 inches at 300 dpi, oriented to fit the available space.
 

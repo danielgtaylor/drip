@@ -166,7 +166,7 @@ export function Layers({
       act(adjusting.current)
     }
   }
-  async function change(id: number, command?: Command) {
+  async function select(id: number) {
     // An open stroke keeps its layer until the pen lifts.
     if (drawing.current) return
     // Looking at layers is free of paint readback. Only hand off the wet
@@ -175,15 +175,14 @@ export function Layers({
     if (studio.live?.blocked || (id !== studio.selection && studio.live?.display(current)))
       await studio.live.sync(true)
     studio.selection = id
-    if (command) act(command)
-    else update()
+    update()
   }
   return (
     <>
       <div class="layer-list">
         {[...studio.sheets].reverse().map((sheet) => (
           <div class={'layer ' + (sheet === current ? 'selected' : '')}>
-            <button aria-current={sheet === current} onClick={() => change(sheet.id)}>
+            <button aria-current={sheet === current} onClick={() => select(sheet.id)}>
               <Thumbnail studio={studio} sheet={sheet} />
               {sheet.name}
             </button>
@@ -191,7 +190,7 @@ export function Layers({
               icon={sheet.visible ? Eye : EyeOff}
               label={sheet.visible ? 'Hide ' + sheet.name : 'Show ' + sheet.name}
               size={17}
-              onClick={() => change(sheet.id, { kind: 'change', changes: { visible: !sheet.visible } })}
+              onClick={() => act({ kind: 'change', target: sheet.id, changes: { visible: !sheet.visible } })}
             />
           </div>
         ))}

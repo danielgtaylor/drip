@@ -137,7 +137,7 @@ export function controller(studio, ps, refresh) {
   function render() {
     if (!page) return
     const l = page.layer
-    // The first moving dab uploads the CPU press. From then until the
+    // The first moving dab uploads any CPU edits. From then until the
     // brush drains, readbacks invalidate shadows even on neighbouring
     // tiles whose CPU copy is still blank. Uploading them erases live oil.
     let edits = mirror && !moving?.rolling && l.changed.size ? page.upload(l.changed) : undefined

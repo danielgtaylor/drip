@@ -33,6 +33,82 @@ function mark(s: Studio, y: number, color: string, touch = false, brush: Partial
 // What the next dirty stroke of the default brush would carry.
 const carried = (s: Studio) => s.carryColor(defaultBrush)
 
+test('a medium switch sets pigment aside until the next mark or rinse', () =>
+  withSheet(async sheet => {
+    const oil = { ...defaultBrush, medium: 'oil', shape: 'knife' } as const
+    mark(sheet, 32, '#2855b9')
+    sheet.finish()
+    const wash = carried(sheet)
+    assert.ok(wash)
+    assert.equal(sheet.carryColor(oil), undefined)
+    assert.equal(carried(sheet), wash)
+    mark(sheet, 90, '#e59a28', false, { ...oil, metallic: true })
+    sheet.finish()
+    assert.equal(carried(sheet), undefined)
+    assert.ok(sheet.carryColor(oil))
+    sheet.rinse()
+    assert.equal(sheet.carryColor(oil), undefined)
+  }))
+
+test('toggling a different layer never redirects the next stroke, including after replay', () =>
+  withSheet(async sheet => {
+    sheet.act({ kind: 'add' })
+    sheet.act({ kind: 'change', target: 1, changes: { visible: false } })
+    assert.equal(sheet.selection, 2)
+    assert.equal(sheet.sheets[0].visible, false)
+    assert.equal(sheet.current.visible, true)
+    await sheet.undo()
+    assert.equal(sheet.sheets[0].visible, true)
+    assert.equal(sheet.selection, 2)
+    await sheet.redo()
+    mark(sheet, 50, '#2855b9')
+    sheet.finish()
+    const project = saved(sheet)
+    const copy = await restore(project)
+    assert.equal(copy.selection, 2)
+    assert.equal(copy.sheets[0].visible, false)
+    assert.equal(copy.sheets[0].layer.tiles.size, 0)
+    assert.ok(copy.current.layer.tiles.size)
+    await copy.undo()
+    await copy.undo()
+    assert.equal(copy.selection, 2)
+    assert.equal(copy.sheets[0].visible, true)
+    await copy.redo()
+    assert.equal(copy.selection, 2)
+    assert.equal(copy.sheets[0].visible, false)
+    project.log[1].command = { kind: 'change', target: 99, changes: { visible: true } }
+    assert.throws(() => validate(project), /Missing layer/)
+  }))
+
+test('layer order, opacity and the loaded tip survive a mixed-media project copy', () =>
+  withSheet(async sheet => {
+    mark(sheet, 35, '#2855b9')
+    sheet.finish()
+    sheet.act({ kind: 'add' })
+    const oil = { ...defaultBrush, medium: 'oil', shape: 'flat', metallic: true } as const
+    mark(sheet, 65, '#c98f24', false, oil)
+    sheet.finish()
+    const load = sheet.carryColor(oil)
+    assert.ok(load?.[3])
+    sheet.act({ kind: 'change', changes: { opacity: 61 } })
+    sheet.act({ kind: 'lower' })
+    const project = saved(sheet)
+    validate(project)
+    const copy = await restore(project)
+    assert.deepEqual(copy.sheets.map(s => [s.id, s.opacity]), [[2, 61], [1, 100]])
+    assert.equal(copy.selection, 2)
+    assert.deepEqual(copy.carryColor(oil), load)
+    await copy.undo()
+    assert.deepEqual(copy.sheets.map(s => s.id), [1, 2])
+    assert.equal(copy.selection, 2)
+    await copy.undo()
+    assert.equal(copy.current.opacity, 100)
+    await copy.redo()
+    await copy.redo()
+    assert.deepEqual(copy.sheets.map(s => [s.id, s.opacity]), [[2, 61], [1, 100]])
+    assert.deepEqual(copy.carryColor(oil), load)
+  }))
+
 test('reopening from cached pixels seeds lazy Undo, preserving the brush, layer changes and paused wash', () =>
   withSheet(async sheet => {
     mark(sheet, 35, '#2855b9')

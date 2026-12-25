@@ -2,13 +2,30 @@ import { useLayoutEffect, useRef } from 'preact/hooks'
 import type { JSX } from 'preact'
 import { cpuZoom } from './cpuZoom.ts'
 import { pansCanvas, transformView, type View } from './viewport.ts'
-import { BrushPressure, listenForForce, tabletSample, type FingerRange, type PressureSettings } from './pressure.ts'
-import { spread } from './bristles.ts'
+import { BrushPressure, listenForForce, pressureStart, tabletSample, type FingerRange, type PressureSettings } from './pressure.ts'
+import { contactWidth } from './footprint.ts'
 import { bladeAngle } from './impasto.ts'
-import { riggerWidth, Smoother } from './brush.ts'
-import { clamp, hasBristles } from './materials.ts'
+import { Smoother } from './brush.ts'
+import { clamp } from './materials.ts'
 import type { Brush, Tool, Point, Vec } from './materials.ts'
 import type { Studio } from './studio.ts'
+
+export type PressureSource = BrushPressure['source'] | 'Pen'
+
+// The pointer and the touch Size preview should both predict the contact
+// area at the current zoom. For scattered tips this outlines the whole group.
+export function sizeCursor(el: HTMLElement, brush: Brush, tool: Tool, pressure: number, scale: number) {
+  const { shape } = brush
+  const oil = brush.medium === 'oil' && tool === 'paint'
+  const blade = oil && shape === 'knife'
+  const flat = oil && shape === 'flat'
+  const scatter = oil && (shape === 'spray' || shape === 'stipple')
+  const d = Math.max(5, contactWidth(brush, tool, pressure) * scale)
+  el.style.width = d + 'px'
+  el.style.height = (blade ? clamp(d / 16, 3, 6) : flat ? Math.max(4, d * 0.36) : d) + 'px'
+  el.style.borderRadius = flat ? '14% / 36%' : ''
+  el.classList.toggle('scatter', scatter)
+}
 
 export const fit = { x: 0, y: 0, zoom: 1 }
 export type Reference = { src: string; overlay: boolean; opacity: number; grayscale: boolean }
@@ -20,7 +37,7 @@ type Props = {
   setView: (v: View) => void
   refImage?: Reference
   pick: (point: Point) => void
-  change: (painted: boolean, pen?: boolean) => void
+  change: (painted: boolean, pen?: boolean, source?: PressureSource) => void
   warn: (msg: string) => void
   setFitScale: (scale: number) => void
   pressure: PressureSettings
@@ -113,7 +130,8 @@ export function Surface({
   useLayoutEffect(() => {
     const parent = stack.current!
     const children = [studio.base, ...studio.sheets.map((s) => studio.live?.display(s) ?? s.canvas)]
-    if (studio.wetMap && studio.current.visible) children.push(studio.live?.overlay ?? studio.wetMap)
+    const wetness = studio.wetnessSurface()
+    if (wetness) children.push(wetness)
     if (parent.children.length !== children.length || children.some((c, i) => c !== parent.children[i]))
       parent.replaceChildren(...children)
     for (const sheet of studio.sheets) {
@@ -329,7 +347,7 @@ export function Surface({
   }
   function start(e: Pointer) {
     if (busy || e.button === 2) return
-    e.preventDefault()
+    const initialForce = pressureStart(e, settings.mode)
     safariPinch.current = undefined
     const pos = { x: e.clientX, y: e.clientY }
     if (e.pointerType === 'pen' && fingers.current.size && (!drag.current || drag.current.touch))
@@ -385,7 +403,7 @@ export function Surface({
       return
     }
     if (!pan && (!studio.current.visible || !studio.current.opacity)) {
-      warn('Show the active layer to paint')
+      warn(studio.current.visible ? 'Raise Opacity in Layers to paint' : 'Show the active layer to paint')
       return
     }
     if (!pan && studio.current.layer.masked) {
@@ -401,7 +419,7 @@ export function Surface({
     }
     e.currentTarget.setPointerCapture(e.pointerId)
     const smoother = new Smoother()
-    const pressure = !pan && !pencil ? new BrushPressure(e, settings, fingerRange, window.dripForce) : undefined
+    const pressure = !pan && !pencil ? new BrushPressure(e, settings, fingerRange, initialForce) : undefined
     if (pressure) p.pressure = pressure.value
     const d: Drag = {
       kind: pan ? 'pan' : 'paint',
@@ -453,7 +471,6 @@ export function Surface({
     const oil = brush.medium === 'oil' && tool === 'paint'
     const blade = oil && brush.shape === 'knife'
     const flat = oil && brush.shape === 'flat'
-    const bristles = oil && brush.bristles !== undefined && hasBristles(brush.shape)
     const path = guide.current
     const dx = e.clientX - path.x,
       dy = e.clientY - path.y
@@ -467,12 +484,7 @@ export function Surface({
     const force = e.pointerType === 'pen' ? e.pressure : tablet?.[0]
     const manual = drag.current?.pressure?.value ?? settings.firmness / 100
     const value = force ? Math.sqrt(force) : e.pointerType === 'pen' ? 1 : manual
-    const pressure = blade ? 0.09 + 0.91 * value : bristles ? spread(value) : 0.2 + 0.8 * value
-    const diameter = brush.shape === 'rigger' ? Math.max(1, brush.size * riggerWidth(value) + .36) : brush.size * pressure
-    const d = Math.max(5, diameter * scale.current * currentView.current.zoom)
-    c.style.width = d + 'px'
-    c.style.height = (blade ? clamp(d / 16, 3, 6) : flat ? Math.max(4, d * 0.36) : d) + 'px'
-    c.style.borderRadius = flat ? '14% / 36%' : ''
+    sizeCursor(c, brush, tool, value, scale.current * currentView.current.zoom)
     let angle = flat ? path.angle + Math.PI / 2 : 0
     if (blade) {
       const cut = bladeAngle(
@@ -571,7 +583,7 @@ export function Surface({
       }
       studio.input.finish()
       drawing.current = false
-      change(true, d.pencil && e.type === 'pointerup')
+      change(true, d.pencil && e.type === 'pointerup', d.pencil ? 'Pen' : d.pressure?.source)
     }
     if (e.pointerType !== 'mouse') cursor.current!.hidden = true
   }

@@ -1,4 +1,4 @@
-import { oilCacheWidth, orientPickup, paintOil, type OilBatch } from './oil-tip.ts'
+import { oilCacheWidth, paintOil, type OilBatch } from './oil-tip.ts'
 import { bristleTip, liftTufts, spread, stainTufts, tuftCount } from './bristles.ts'
 import { WashTip, washBands } from './wash-tip.ts'
 import { Impasto } from './impasto.ts'
@@ -77,7 +77,6 @@ export class Stroke {
   private metal: number
   private refill?: [number, number, number, number]
   private firstOil?: { bed?: Residue; tufts: Float32Array }
-  private imprint?: { pixels: Float32Array; r: number }
   private capacity = 0
   private remainingPaint = 1
   private paste?: Float32Array
@@ -225,9 +224,11 @@ export class Stroke {
     const a = this.last
     this.last = p
     if (!a) {
-      // Wait for a tangent before imprinting a chisel or splayed tip.
+      // A bristled oil round is a dot only if it lifts without travelling.
+      // Wait for the tangent, just as for a chisel, before touching the bed.
       const shape = this.brush.shape
-      this.pending = this.tool === 'paint' && shape !== 'round' && shape !== 'wash' && shape !== 'rigger'
+      this.pending = this.tool === 'paint' && shape !== 'wash' && shape !== 'rigger' &&
+        (shape !== 'round' || (this.localPickup && !!this.tip))
       if (!this.pending) this.dab(p, true)
       this.peak = p.pressure
       this.remaining = this.spacing(p)
@@ -237,6 +238,12 @@ export class Stroke {
       dy = p.y - a.y,
       len = Math.hypot(dx, dy)
     if (len < 0.0001) {
+      if (this.pending && this.brush.shape === 'round') {
+        // A tap uses the peak, even if the trackpad unloads before mouseup.
+        // A drag starts at the pressure actually held when the hand moves.
+        this.peak = Math.max(this.peak, p.pressure)
+        return
+      }
       // A squeeze adds only the newly pressed footprint. Releasing the
       // pen never sucks up the previous mark or stamps a second dot.
       if (this.pending && a.pressure > p.pressure) this.last = a
@@ -245,7 +252,7 @@ export class Stroke {
           // Once the hairs have a direction, widen the same contact.
           // A fresh press here would stamp a disk across the strands.
           const { shape } = this.brush
-          const widen = this.distance > 0 && this.localPickup && this.tip && (shape === 'round' || shape === 'flat')
+          const widen = this.localPickup && this.tip && (shape === 'round' || shape === 'flat')
           this.dab(p, !widen, this.peak)
         }
         this.peak = p.pressure
@@ -258,7 +265,12 @@ export class Stroke {
       this.tx = dx / len
       this.ty = dy / len
       this.pending = false
-      this.dab(a, true)
+      if (this.brush.shape === 'round') {
+        // Lay the first strands across the direction of travel. Spacing
+        // follows the force held now, even if the hand started lighter.
+        this.dab(a, false)
+        this.remaining = this.spacing(a)
+      } else this.dab(a, true)
     }
     // Large smudges touch a deeper footprint than loaded bristles. Once
     // wider than the rolling cache, copying just the covered rows is cheaper.
@@ -297,21 +309,12 @@ export class Stroke {
       this.residue = this.sculpt.residue
       return
     }
-    if (this.pending && this.last) this.dab(this.last, true)
-    if (this.imprint) this.orientTip()
+    if (this.pending && this.last)
+      this.dab(this.brush.shape === 'round' ? { ...this.last, pressure: this.peak } : this.last, true)
     if (this.localPickup && this.brush.dirty && this.last)
       this.residue = liftTufts(this.tufts, tuftCount(this.brush))
     if (this.tool === 'smudge' && this.last && this.lastContact) this.dab(this.last, false)
     this.pending = false
-  }
-
-  private orientTip() {
-    const { pixels, r } = this.imprint!
-    orientPickup(pixels, this.tx, this.ty, {
-      brush: this.brush, tufts: this.tufts, r, hairs: this.hairs, profile: this.profile, bands: this.bands,
-      ink: this.ink, metal: this.metal, first: true, curve: 0,
-    })
-    this.imprint = undefined
   }
 
   private footprint(pressure: number) {
@@ -347,8 +350,8 @@ export class Stroke {
   }
 
   contact?: (p: Point, first: boolean, prior: number) => void
-  // The CPU seats the initial press. Moving and widening contacts
-  // share this stroke's tangent, splay, spacing and first-contact state.
+  // Moving and widening contacts share the stroke's tangent and spacing
+  // on both backends. A stationary tap stays on the CPU.
   movingOil?: (p: Point, prior?: number) => void
   private dab(p: Point, first: boolean, prior = 0, batch?: OilBatch) {
     if (this.contact) return this.contact(p, first, prior)
@@ -372,13 +375,13 @@ export class Stroke {
     // Pull the wet bed before laying down fresh paint. Skip the footprint
     // already touched by this stroke so it doesn't comb its own deposit.
     if (tool === 'paint' && oil && this.original && brush.smear) {
-      if (!first && !prior && this.traction) {
+      if (!first && !prior && this.traction && this.lastContact) {
         const pull = this.traction
         this.drag ??= new OilDrag()
         this.drag.drag(
           layer,
           p,
-          this.lastContact!,
+          this.lastContact,
           r,
           pull,
           brush,
@@ -418,19 +421,17 @@ export class Stroke {
         !!this.tip && !!this.original && brush.contactVersion !== undefined
       const charge = press ? 1 : this.remainingPaint
       const old = press && this.firstOil ? this.firstOil.bed :
-        brush.dirty && (press || !this.localPickup) ? oilAt(layer, p.x, p.y) : undefined
-      // One press samples the bed once, even on a trackpad reporting
-      // dozens of intermediate forces. Don't load the brush from itself.
-      if (press) {
+        brush.dirty && !this.localPickup ? oilAt(layer, p.x, p.y) : undefined
+      // Older brush recordings can still expand a press in multiple dabs.
+      if (press && !this.localPickup) {
         if (this.firstOil) this.tufts.set(this.firstOil.tufts)
         else this.firstOil = { bed: old, tufts: this.tufts.slice() }
       }
-      if (!this.localPickup && old && !(press && prior)) {
+      if (old && !(press && prior)) {
         for (let k = 0; k < 3; k++) this.ink[k] += 0.1 * (old[k] - this.ink[k])
         this.metal += 0.1 * ((old[3] ?? 0) - this.metal)
       }
-      if (!first && this.imprint) this.orientTip()
-      const { deposited, bed, imprint, picked } = paintOil({
+      const { deposited, bed, picked } = paintOil({
         layer, brush, batch, paper: this.paper, p, first, press, pressure, prior, expansion, r,
         tx: this.tx, ty: this.ty, curve: this.curve, distance: this.distance, charge, bed: this.bed,
         ink: this.ink, metal: this.metal, hairs: this.hairs, profile: this.profile, tip: this.tip,
@@ -439,10 +440,9 @@ export class Stroke {
         original: this.original, sharedOriginal: this.sharedOriginal, bare: this.bare, wake: this.wake,
       })
       if (picked) this.singleColor = false
-      if (press) this.imprint = imprint && { pixels: imprint, r }
       if (this.capacity) this.remainingPaint = Math.max(0, this.remainingPaint - deposited / this.capacity)
       if (bed >= 0) this.bed += (bed - this.bed) * 0.58
-      if (brush.dirty && (press || !this.localPickup))
+      if (brush.dirty && !this.localPickup)
         this.residue = old ?? oilAt(layer, p.x, p.y) ?? [...this.ink, this.metal]
       return
     }

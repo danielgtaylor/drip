@@ -8,7 +8,7 @@ import type { Project, Sheet } from './studio.ts'
 import type { Paper, Residue } from './materials.ts'
 
 // Keep a cached image in sync with what replaying its strokes will paint.
-const ENGINE_VERSION = 10
+const ENGINE_VERSION = 11
 type Manifest = {
   generation?: string
   engine: typeof ENGINE_VERSION

@@ -4,7 +4,7 @@ import { Stroke } from './brush.ts'
 import { paintChanges } from './render.ts'
 import { clamp, defaultBrush, defaultLight, index, noise, papers, pools, rgb, texture } from './materials.ts'
 import type { Paper, Medium, Shape, Brush, Light, Residue } from './materials.ts'
-import type { OilLoad } from './pickup.ts'
+import { pickupOnly, type OilLoad } from './pickup.ts'
 
 const memo = new Map<string, string>()
 function cached(key: string, generate: () => HTMLCanvasElement) {
@@ -127,4 +127,14 @@ export function preview(shape: Shape, color: string, medium: Medium, options: Br
     ctx.fillRect(0, 0, c.width, c.height)
     return c.toDataURL()
   })
+}
+
+// Use identical gestures on separate blank sheets. In pickup mode even the
+// rinsed sample must stay at zero load, with no palette or placeholder tint.
+export function compareRinse(brush: Brush, light: Light, paper: Paper, residue?: Residue, load?: OilLoad) {
+  const pickup = pickupOnly(brush)
+  const options = pickup ? { ...brush, pickupOnly: true } : brush
+  const sample = (held?: OilLoad, stain?: Residue) =>
+    preview(brush.shape, brush.color, brush.medium, options, light, paper, held, stain)
+  return { current: pickup ? sample(load) : sample(undefined, residue), rinsed: sample() }
 }

@@ -53,8 +53,8 @@ function supports(s, point, mixed) {
   if (!p) return true
   const x = Math.round(point.x * 100) / 100, y = Math.round(point.y * 100) / 100
   // A squeeze after motion can reach new tiles along the brush edges.
-  // Apply the same material checks as we do for a moving contact.
-  if (x === p.x && y === p.y && (!s.distance || s.tool === 'smudge' ||
+  // Even a move shorter than one spacing interval orients the bristles.
+  if (x === p.x && y === p.y && (!s.lastContact || s.tool === 'smudge' ||
       Math.round(point.pressure * 1000) / 1000 <= s.peak + .015)) return true
   const l = s.layer, r = Math.ceil(s.brush.size * (s.tool === 'smudge' ? .8 : .65)) + 4
   const a = s.lastContact ?? p
@@ -195,7 +195,7 @@ export function oilBrushes(ps) {
         if (pool && (pool.mixed !== mixed || pool.paper !== s.paper ||
             pool.slots.length !== l.cols * Math.ceil(l.height / 64))) close()
         pool ??= allocate(d, s, mixed)
-        // The first press may have just been oriented by this same move.
+        // A flat tip may have just laid its first contact on the CPU.
         for (const key of page.upload(l.changed) ?? []) edits.add(key)
         onMix?.()
         current = rolling(page, program, pool, s, edits)

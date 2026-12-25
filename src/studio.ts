@@ -35,7 +35,7 @@ export type Command =
   | { kind: 'stroke'; brush: Brush; tool: PaintTool; seed: number; residue?: Residue; oilLoad?: OilLoad }
   | { kind: 'setOil' | 'dry' | 'peel' | 'add' | 'clear' | 'delete' | 'raise' | 'lower' }
   | { kind: 'paper'; paper: Paper }
-  | { kind: 'change'; changes: Partial<Pick<Sheet, 'visible' | 'name' | 'opacity'>> }
+  | { kind: 'change'; target?: number; changes: Partial<Pick<Sheet, 'visible' | 'name' | 'opacity'>> }
 type Contact = [x: number, y: number, pressure: number, ms: number]
 type Sample = Contact | [...Contact, tiltX: number, tiltY: number]
 const unpack = (s: Sample): Point => ({ x: s[0], y: s[1], pressure: s[2], tiltX: s[4], tiltY: s[5] })
@@ -152,6 +152,7 @@ export class Studio {
   private provisional?: Checkpoint
   wetMap?: HTMLCanvasElement
   private mapped?: Layer
+  private unmapped?: Set<number>
   tilt = { x: 0, y: defaultTiltDegrees / 90 }
   // Like the light dial, tilt is an angle in quarter turns. The component
   // of gravity along the sheet is sin(angle). Store the force in clock
@@ -275,6 +276,30 @@ export class Studio {
   showWater(value: boolean) {
     this.wetMap = value ? canvas(this.spec.width, this.spec.height) : undefined
     this.mapped = undefined
+    this.unmapped = undefined
+  }
+  get wetnessHidden() {
+    const { visible, opacity } = this.current
+    return !visible ? 'Hidden' : !opacity ? '0% opacity' : undefined
+  }
+  // Called before attaching the guide and before painting tiles. Clear the
+  // previous layer immediately, even when the next animation frame is busy.
+  wetnessSurface() {
+    const surface = this.wetMap && !this.wetnessHidden ? this.live?.overlay ?? this.wetMap : undefined
+    if (!surface || surface !== this.wetMap) {
+      this.mapped = undefined
+      this.unmapped = undefined
+      return surface
+    }
+    if (this.mapped !== this.current.layer) {
+      this.mapped = this.current.layer
+      this.wetMap.getContext('2d')!.clearRect(0, 0, this.spec.width, this.spec.height)
+      // Refresh only the guide. Re-shading an unchanged GPU result on
+      // the CPU can round pigment differently and change a later export.
+      this.unmapped = new Set(this.mapped.active)
+      for (const [k, t] of this.mapped.tiles) if (t.body) this.unmapped.add(k)
+    }
+    return this.wetMap
   }
   get dirty() {
     return (
@@ -282,7 +307,8 @@ export class Studio {
       !!this.live?.dirty ||
       !!this.preview?.stroke.layer.changed.size ||
       this.sheets.some((s) => s.layer.changed.size) ||
-      (!!this.wetMap && !this.live?.overlay && this.mapped !== this.current.layer)
+      (!!this.wetMap && !this.wetnessHidden && !this.live?.overlay &&
+        (this.mapped !== this.current.layer || !!this.unmapped?.size))
     )
   }
   // A translucent guide for the active sheet only. Never bake it into
@@ -331,14 +357,8 @@ export class Studio {
     this.live?.render()
     this.showResist(this.preview?.stroke.layer ?? this.current.layer)
     // This overlay is never part of the layer, eyedropper, PNG or replay.
-    const map = this.live?.overlay ? undefined : this.wetMap?.getContext('2d') ?? undefined
-    if (!map) this.mapped = undefined
-    if (map && this.mapped !== this.current.layer) {
-      this.mapped = this.current.layer
-      map.clearRect(0, 0, this.spec.width, this.spec.height)
-      for (const [k, t] of this.mapped.tiles)
-        if (this.mapped.active.has(k) || t.body) this.mapped.invalidate(k)
-    }
+    const guide = this.wetnessSurface()
+    const map = this.mapped ? guide?.getContext('2d') ?? undefined : undefined
     // Share bounded render time across sheets, even when the bottom layer
     // is large enough to keep the entire frame busy on every tick.
     for (let n = 0; n < this.sheets.length; n++) {
@@ -351,6 +371,7 @@ export class Studio {
         this.light,
         deadline,
         s.layer === this.mapped ? map : undefined,
+        s.layer === this.mapped ? this.unmapped : undefined,
       )
     }
     if (deadline !== Infinity) this.firstSheet = (this.firstSheet + 1) % this.sheets.length
@@ -752,11 +773,16 @@ export class Studio {
         s.layer.active.clear()
         s.layer.runs = []
         break
-      case 'change':
-        if (typeof cmd.changes.visible === 'boolean') s.visible = cmd.changes.visible
-        if (typeof cmd.changes.opacity === 'number') s.opacity = cmd.changes.opacity
-        if (typeof cmd.changes.name === 'string') s.name = cmd.changes.name
+      case 'change': {
+        // The eye can affect another layer. Keep the active sheet in
+        // entry.layer so replay and Undo restore the drawing destination.
+        const target = cmd.target === undefined ? s : this.sheets.find(sheet => sheet.id === cmd.target)
+        if (!target) throw Error('Missing layer')
+        if (typeof cmd.changes.visible === 'boolean') target.visible = cmd.changes.visible
+        if (typeof cmd.changes.opacity === 'number') target.opacity = cmd.changes.opacity
+        if (typeof cmd.changes.name === 'string') target.name = cmd.changes.name
         break
+      }
       case 'lower':
       case 'raise': {
         const j = i + (cmd.kind === 'lower' ? -1 : 1)
@@ -1014,6 +1040,8 @@ export function validate(project: Project) {
         break
       }
       case 'change':
+        if (cmd.target !== undefined && !live.has(cmd.target)) throw Error('Missing layer')
+        if (cmd.changes.visible !== undefined && typeof cmd.changes.visible !== 'boolean') throw Error('Invalid visibility')
         if (cmd.changes.opacity !== undefined && !percent(cmd.changes.opacity)) throw Error('Invalid opacity')
         break
       case 'paper':

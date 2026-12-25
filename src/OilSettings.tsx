@@ -1,4 +1,6 @@
+import { useState } from 'preact/hooks'
 import {
+  brushes,
   blades,
   consistencies,
   smears,
@@ -9,7 +11,9 @@ import {
   type Brush,
   type Smear,
 } from './materials.ts'
-import { Icon, Range, Switch } from './controls.tsx'
+import { Choice, Icon, Range, Switch } from './controls.tsx'
+import { hasVisibleFlakes } from './bristles.ts'
+import { preview } from './swatches.ts'
 import { loadProfile, pickupOnly, type OilLoad } from './pickup.ts'
 import { Blend, Paintbrush, Waves, Slice } from 'lucide'
 
@@ -41,6 +45,55 @@ const tips: Record<Blade, [string, string]> = {
   comb: ['Comb', 'M4 3H6V7H8V3H11V7H13V3H16V7H18V3H20L19 18 12 22 5 18Z'],
 }
 const consistenciesShort = ['Soft', 'Body', 'Thick', 'Paste', 'Grit']
+const textures: Record<Consistency, string> = {
+  soft: 'Spreads in a low, smooth layer.',
+  heavy: 'Holds gentle ridges.',
+  impasto: 'Leaves high peaks and grooves.',
+  paste: 'Builds tall, firm shapes.',
+  coarse: 'Adds rough, broken edges.',
+}
+export const oilHints = {
+  thickness: 'Raise paint above the canvas.',
+  load: 'Control how much fresh paint the tip lays down.',
+  roll: 'Lean the blade to pile paint along one side. Zero keeps it level.',
+  lift: 'Pull the paint into a longer, tapered peak as the knife lifts.',
+}
+export function OilHelp({ brush }: { brush: Brush }) {
+  const [compare, setCompare] = useState<'thickness' | 'load' | 'body'>('thickness')
+  // Same clean tip and tapered gesture, so even an empty pickup brush
+  // has a visible example. Only render the selected pair.
+  const sample: Brush = { ...defaultBrush, medium: 'oil', shape: brush.shape, blade: brush.blade }
+  return (
+    <div class="oil-help">
+      <Choice label="Oil comparison" value={compare} set={setCompare}
+        options={[['thickness', 'Thickness'], ['load', 'Load'], ['body', 'Body']]} />
+      <div class={'oil-comparison' + (compare === 'load' ? ' oil-load' : '')} role="status" aria-atomic="true">
+        {[compare === 'load' ? 5 : 10, 100].map((value, i) => {
+          const settings = compare === 'body' ? formula(i ? 'paste' : 'soft') : { [compare]: value }
+          const label = compare === 'body' ? (i ? 'Paste' : 'Soft') : value + '%'
+          return (
+            <div>
+              <span>{label}{compare === 'load' && <small>{i ? 'Full load' : 'Light load'}</small>}</span>
+              <img alt="" width="212" height="72"
+                src={preview(sample.shape, sample.color, 'oil', { ...sample, ...settings })} />
+            </div>
+          )
+        })}
+      </div>
+      <p class="hint">{brushes[brush.shape]} · Clean tip · Ultramarine</p>
+      <p><b>Load</b> · {compare === 'load' ? 'Less paint reveals more paper.' : oilHints.load} {hasBristles(brush.shape) && 'At zero, pick up wet oil without adding fresh color.'} {brush.limited && 'A larger load lasts longer.'}</p>
+      <p><b>Thickness</b> · {oilHints.thickness}</p>
+      {brush.shape === 'knife' && <>
+        <p><b>Roll</b> · {oilHints.roll}</p>
+        <p><b>Tip lift</b> · {oilHints.lift}</p>
+      </>}
+      <hr />
+      {consistencyOrder.map((id, i) => (
+        <p><b>{consistenciesShort[i]}</b> · {textures[id]}</p>
+      ))}
+    </div>
+  )
+}
 export function OilRack({ brush, change }: Settings) {
   const preset = presetId(brush)
   return (
@@ -73,7 +126,7 @@ export function OilRack({ brush, change }: Settings) {
         {consistencyOrder.map((id, i) => (
           <button
             aria-label={consistencies[id].name}
-            title={consistencies[id].name + ' · Shift+' + (i + 1)}
+            title={consistencies[id].name + ' · ' + textures[id] + ' Shift+' + (i + 1)}
             aria-pressed={id === preset}
             onClick={() => change(formula(id))}
           >
@@ -119,9 +172,9 @@ export function PickupStatus({ brush, load }: { brush: Brush; load?: OilLoad }) 
     <div class="pickup-status">
       <strong>Pickup only</strong>
       <span aria-live="polite">{full > 0 ? `${Math.max(1, Math.round(full * 100))}% full` : 'Empty'}</span>
-      <div class="pickup-profile" aria-label="Paint on the bristles" role="img">
-        {hairs.map(({ color, amount }) => (
-          <i style={{ background: color, height: 100 * Math.sqrt(amount) + '%' }} />
+      <div class="pickup-profile" aria-label={hasVisibleFlakes(hairs) ? 'Paint with metallic flakes on the bristles' : 'Paint on the bristles'} role="img">
+        {hairs.map(({ color, amount, metal }) => (
+          <i style={{ backgroundColor: color, '--metal': metal, height: 100 * Math.sqrt(amount) + '%' }} />
         ))}
       </div>
       <p class="smudge-hint">Dip into wet oil, lift, then paint. Rinse to empty the brush or raise Load for fresh color.</p>

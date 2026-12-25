@@ -245,10 +245,9 @@ export function paintOil(c: OilContact) {
   }
   wake.flush(layer)
   if (brush.pickup === undefined) c.tufts.set(a.tufts)
-  let imprint: Float32Array | undefined
   const picked = !!engine.brushPicked()
   if (localPickup && c.press) {
-    if (picked) imprint = a.imprint.slice()
+    if (picked) pickUpTap(c, a)
   } else if (localPickup) {
     if (picked || !c.singleColor) exchangePigment(c, a, load)
   } else if (brush.pickup) {
@@ -292,15 +291,14 @@ export function paintOil(c: OilContact) {
       }
     }
   }
-  return { deposited: engine.brushVolume(), bed: engine.brushBed(), imprint, picked }
+  return { deposited: engine.brushVolume(), bed: engine.brushBed(), picked }
 }
 
-type Tip = Pick<OilContact, 'brush' | 'tufts' | 'r' | 'hairs' | 'profile' | 'bands' | 'ink' | 'metal' | 'first' | 'curve'>
-
-// A tap can come down on two colors before we know which way it will
-// travel. Project that initial footprint across the first tangent once.
-export function orientPickup(imprint: Float32Array, tx: number, ty: number, tip: Tip) {
-  const a = oilScratch()
+// A stationary dab can pick up several colors. Map the footprint to
+// the hairs on lift. The kernel shares one buffer for imprint and pickup.
+function pickUpTap(tip: OilContact, a: Scratch) {
+  const { tx, ty } = tip
+  const imprint = a.imprint.slice()
   a.pickup.fill(0)
   const count = tuftCount(tip.brush)
   for (let q = 0; q < N; q++) {
@@ -321,7 +319,7 @@ export function orientPickup(imprint: Float32Array, tx: number, ty: number, tip:
 // Keep pickup in the same curved brush coordinates used to deposit pigment.
 // A dab exposes about 0.132 radii of new bed. Normalize by the swept area
 // per tuft so a 300 px brush doesn't saturate faster than a 30 px one.
-function exchangePigment(c: Tip, scratch: Scratch, load: number, footprint = 1) {
+function exchangePigment(c: OilContact, scratch: Scratch, load: number, footprint = 1) {
   const { brush, tufts, r, hairs, profile, bands } = c
   const { pickup, bundle } = scratch
   const amount = brush.pickup! / 100

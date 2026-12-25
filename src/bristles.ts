@@ -1,4 +1,4 @@
-import { clamp, randomSource, type Brush, type Residue } from './materials.ts'
+import { clamp, hexColor, randomSource, type Brush, type Residue } from './materials.ts'
 
 // Bend is signed curvature times brush radius. When the pivot enters
 // the tuft, the inner hairs fold into rings. Let them slip instead,
@@ -23,6 +23,24 @@ export function tuftCount(brush: Brush) {
 // 64 bands survive a change of diameter without saving the whole live tip.
 const maxBands = 64
 const units = [45, 45, 45, 255] // Optical density up to log(255), then flake fraction.
+
+// A uniform load can retain a tiny unrounded fraction for many strokes.
+// Use one stored band level as the cutoff for labels, never for mixing.
+export function hasVisibleFlakes(bands: readonly { metal: number; amount?: number }[]) {
+  return bands.some(b => b.metal * (b.amount ?? 1) >= 1 / units[3])
+}
+
+// Display what's on the tip before any fresh palette paint is added.
+// The tube and dot tools take only the mean, even after a streaked brush.
+export function residueProfile(tip: Residue, shape: Brush['shape']) {
+  const meanOnly = shape === 'tube' || shape === 'spray' || shape === 'stipple'
+  const bands = meanOnly || tip.length <= 4 ? 0 : tip.length / 4 - 1
+  return Array.from({ length: bands || 1 }, (_, i) => {
+    const channel = (k: number) => bands ? tip[4 + 4 * i + k] / units[k] : tip[k] ?? 0
+    const light = (k: number) => 255 * Math.exp(-Math.max(0, channel(k)))
+    return { color: hexColor(light(0), light(1), light(2)), metal: channel(3) }
+  })
+}
 
 export function validResidue(tip: Residue) {
   if (!Array.isArray(tip) || tip.length < 3 || tip.length > 4 + maxBands * 4) return false

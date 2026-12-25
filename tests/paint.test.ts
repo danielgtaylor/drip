@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Layer, M, BOUND, OIL, W, R, B, G, METAL, offset } from '../src/paint.ts'
 import { Stroke, Smoother } from '../src/brush.ts'
+import { residueProfile } from '../src/bristles.ts'
 import { defaultBrush, defaultLight, defaultWater } from '../src/materials.ts'
 import { invalidate, paintChanges, renderTile } from '../src/render.ts'
 
@@ -50,7 +51,9 @@ test('equal ultramarine and yellow deposits reflect primarily green', () => {
 
 test('water sits on impasto and leaves its relief and color intact', () => {
   const l = new Layer(64, 64)
-  new Stroke(l, { ...dab, medium: 'oil', metallic: true }, 'paint', 'cold', 2).to(point)
+  const oil = new Stroke(l, { ...dab, medium: 'oil', metallic: true }, 'paint', 'cold', 2)
+  oil.to(point)
+  oil.finish()
   const pigment = l.tiles.get(0)!.oil!.slice()
   new Stroke(l, dab, 'wet', 'cold', 3).to(point)
   const t = l.tiles.get(0)!,
@@ -784,6 +787,19 @@ test('separate tufts pick up metallic oil and release it downstream', () => {
   assert.ok(carried(88) > 0.15)
 })
 
+test('tip colors use saved optical densities and collapse to the carried mean for dot tools and tubes', () => {
+  const middle = Math.log(2)
+  const tip = [middle, 0, middle, .5, 90, 0, 0, 255, 0, 0, 90, 0] as const
+  const across = [{ color: '#23ffff', metal: 1 }, { color: '#ffff23', metal: 0 }]
+  const mean = [{ color: '#80ff80', metal: .5 }]
+  assert.deepEqual(residueProfile([...tip], 'round'), across)
+  assert.deepEqual(residueProfile([...tip], 'knife'), across)
+  for (const tool of ['tube', 'spray', 'stipple'] as const)
+    assert.deepEqual(residueProfile([...tip], tool), mean)
+  assert.deepEqual(residueProfile([middle, 0, middle, .5], 'flat'), mean)
+  assert.deepEqual(residueProfile([0, 0, 0], 'wash'), [{ color: '#ffffff', metal: 0 }])
+})
+
 test('only the hairs crossing wet blue carry its pigment and flakes through a lift and resize', () => {
   for (const medium of ['oil', 'watercolor'] as const) {
     const l = new Layer(256, 208)
@@ -793,6 +809,13 @@ test('only the hairs crossing wet blue carry its pigment and flakes through a li
     s.to({ x: 14, y: 64, pressure: 1 })
     s.to({ x: 168, y: 64, pressure: 1 })
     s.finish()
+    const profile = residueProfile(s.residue!, brush.shape)
+    assert.equal(profile.length, medium === 'watercolor' ? 16 : 64)
+    const near = profile[Math.floor(profile.length * .2)]
+    const far = profile[Math.floor(profile.length * .8)]
+    assert.ok(near.metal > .1)
+    assert.equal(far.metal, 0)
+    assert.notEqual(near.color, far.color)
     const next = new Stroke(l, { ...brush, size: 46 }, 'paint', 'cold', 505, s.residue)
     next.to({ x: 24, y: 168, pressure: 1 })
     next.to({ x: 236, y: 168, pressure: 1 })
@@ -939,16 +962,18 @@ test('smudge can target the wet wash or the mobile oil independently', () => {
 })
 
 test('Lift favors loose pigment, keeps a stain and leaves relief alone', () => {
-  function remaining(dry: boolean) {
+  function remaining(state: 'wet' | 'dry' | 'rewet') {
     const l = new Layer(64, 64)
     line(l, { size: 30 }, 32, 32, 32, 32)
-    if (dry) l.dry()
+    if (state !== 'wet') l.dry()
+    if (state === 'rewet') line(l, { size: 54 }, 10, 32, 54, 32, 'wet')
     const before = sample(l, M).sum
     line(l, { size: 54, strength: 90 }, 10, 32, 54, 32, 'lift')
     return sample(l, M).sum / before
   }
-  const wet = remaining(false), dry = remaining(true)
+  const wet = remaining('wet'), dry = remaining('dry'), rewet = remaining('rewet')
   assert.ok(wet < dry && dry > 0.4 && dry < 0.95)
+  assert.ok(rewet > 0 && rewet < dry)
   const oil = new Layer(64, 64)
   line(oil, { medium: 'oil' }, 25, 30, 39, 30)
   const start = sample(oil, OIL)

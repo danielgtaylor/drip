@@ -1,0 +1,46 @@
+.size-ring[data-caption]::after {
+  content: attr(data-caption);
+  position: absolute;
+  left: 50%;
+  top: min(calc(100% + 9px), calc(50% + 25vh));
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  background: #171c26e6;
+  color: white;
+  border-radius: 8px;
+  padding: 6px 9px;
+}
+.footprint-reading,
+.oil-comparison {
+  margin-block: 5px 9px;
+  color: #565f6b;
+  font-size: 12px;
+  font-weight: 500;
+}
+.oil-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+.oil-comparison img {
+  display: block;
+  margin-top: 4px;
+  border-radius: 8px;
+  width: 100%;
+  height: auto;
+}
+.oil-comparison.oil-load {
+  grid-template-columns: 1fr;
+}
+.oil-load > div {
+  display: grid;
+  grid-template-columns: 60px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+.oil-load img { margin: 0; }
+.oil-load span { color: var(--vm-ink); font-size: 14px; }
+.oil-load small { display: block; font-size: 12px; }

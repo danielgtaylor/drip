@@ -36,9 +36,10 @@ function encodeSmudge(ab, offset, s, p) {
 // Moving and widening contacts. Stroke still owns pressure, path spacing and bends.
 export function encode(ab, offset, s, p, band, prior = 0) {
   if (s.tool === 'smudge') return encodeSmudge(ab, offset, s, p)
-  const { brush: b, layer: l, tx, ty, distance, curve, lastContact: last } = s
+  const { brush: b, layer: l, tx, ty, distance, curve } = s
   const round = b.shape === 'round'
-  if (s.imprint) s.orientTip()
+  // The round's first bristle contact lays pigment with no wet drag.
+  const last = s.lastContact ?? p
   s.lastContact = p
   const pressure = p.pressure
   const previous = prior ? s.radius(prior) : 0

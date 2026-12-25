@@ -2,7 +2,7 @@ import { createSlider } from '../vmkit/web/slider.ts'
 import { h } from 'preact'
 import type { ComponentChildren, JSX } from 'preact'
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { Check, ChevronDown, ChevronLeft, X } from 'lucide'
+import { Check, ChevronDown, X } from 'lucide'
 import type { IconNode } from 'lucide'
 import { clamp, defaultTiltDegrees, type Vec } from './materials.ts'
 import { tiltDegrees, tiltFromHandle, tiltHandle, withTilt } from './tilt.ts'
@@ -28,6 +28,8 @@ export const Chevron = () => <Icon i={ChevronDown} size={14} weight={2.2} />
 export function Btn({
   icon,
   label,
+  hint,
+  tooltip,
   active,
   children,
   onClick,
@@ -36,9 +38,12 @@ export function Btn({
   size = 19,
   shortcut,
   expanded,
+  controls,
 }: {
   icon?: IconNode
   label: string
+  hint?: string
+  tooltip?: boolean
   active?: boolean
   children?: ComponentChildren
   onClick?: (e: MouseEvent) => void
@@ -47,14 +52,19 @@ export function Btn({
   size?: number
   shortcut?: string
   expanded?: boolean
+  controls?: string
 }) {
+  const title = (hint ?? label) + (shortcut ? '  ·  ' + shortcut : '')
   return (
     <button
       type="button"
       aria-label={label}
+      aria-description={hint}
       aria-pressed={active}
       aria-expanded={expanded}
-      title={label + (shortcut ? '  ·  ' + shortcut : '')}
+      aria-controls={controls}
+      title={tooltip ? undefined : title}
+      data-tip={tooltip ? title : undefined}
       disabled={disabled}
       onClick={onClick}
       class={'btn ' + className + (active ? ' active' : '')}
@@ -65,6 +75,7 @@ export function Btn({
 }
 type RangeProps = {
   label: string
+  hint?: string
   value: number | undefined
   valueText?: string
   unit?: string
@@ -80,7 +91,7 @@ type RangeProps = {
 
 export function Range({
   label, defaultValue, value = defaultValue, valueText, unit = '%', min = 0, max = 100, step = 1,
-  cubic, hue, onReset, set,
+  cubic, hue, onReset, set, hint,
 }: RangeProps) {
   const box = useRef<HTMLDivElement>(null)
   const slider = useRef<ReturnType<typeof createSlider>>()
@@ -98,7 +109,7 @@ export function Range({
     slider.current?.destroy()
     slider.current = undefined
   }, [])
-  return <div ref={box} class={'vm-slider range' + (hue ? ' hue' : '')} />
+  return <div ref={box} title={hint} class={'vm-slider range' + (hue ? ' hue' : '')} />
 }
 export function Switch({
   icon,
@@ -147,6 +158,8 @@ export type Popup =
   | 'gallery'
   | 'brush'
   | 'tuning'
+  | 'oilHelp'
+  | 'pigment'
   | 'pressure'
   | 'paper'
   | 'time'
@@ -176,44 +189,57 @@ const tabbable = (root: Element) =>
     (el) => el.tabIndex >= 0 && !(el as HTMLButtonElement).disabled && el.getClientRects().length > 0,
   )
 const names: Partial<Record<Popup, string>> = { file: 'Painting menu' }
-// A panel that replaces another (New from the painting menu, Back to brush
-// settings) takes over its opener. Focus returns there when none replaces it.
+// A panel that replaces another (New from the painting menu) takes over
+// its opener. Focus returns there when none replaces it.
 let handoff: Element | null | undefined
 
 export function Panel({
   open,
   title,
   close,
-  back,
   children,
   modal = false,
 }: {
   open: Open
   title?: string
   close: () => void
-  back?: () => void
   children: ComponentChildren
   modal?: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const el = ref.current!
+    const palette = el.closest('.palette')
+    if (palette) {
+      // The drawer can stay open through a change of orientation.
+      const reveal = () => {
+        if (getComputedStyle(el).position === 'static') el.scrollIntoView({ block: 'nearest' })
+        palette.querySelector('.swatches')?.scrollIntoView({ block: 'nearest' })
+      }
+      reveal()
+      window.addEventListener('resize', reveal)
+      return () => window.removeEventListener('resize', reveal)
+    }
+    // Align Oil Tips to the first pair. Swapping sample sizes should not
+    // move the tabs away from the pointer. Still clamp to the actual height.
+    const tipsHeight = open.id === 'oilHelp' ? el.offsetHeight : undefined
     function place() {
-      const a = open.anchor,
+      const a = open.id === 'pigment' && open.opener?.isConnected ? open.opener.getBoundingClientRect() : open.anchor,
         w = el.offsetWidth,
         h = el.offsetHeight
       let x = a.x + a.width / 2 - w / 2,
         y = a.bottom + 10
       if (open.id === 'file' || open.id === 'examples') x = a.left
       const portrait = matchMedia('(orientation: portrait) and (min-width: 651px) and (min-height: 928px)')
-      if ((open.id === 'split' || open.id === 'color') && portrait.matches) {
+      if (portrait.matches && (open.id === 'pigment' || open.id === 'split' || open.id === 'color')) {
         const palette = document.querySelector('.palette')!.getBoundingClientRect()
-        x = palette.left - w - 10
-        y = innerHeight - 14 - h
+        const above = open.id === 'pigment'
+        x = above ? palette.left + (palette.width - w) / 2 : palette.left - w - 10
+        y = above ? palette.top - h - 10 : innerHeight - 14 - h
       } else if (a.top > 80 && a.right > innerWidth - 300 && innerWidth >= 800) {
         x = innerWidth - parseInt(getComputedStyle(document.body).getPropertyValue('--inspector')) - 40
         x -= w
-        y = a.y + a.height / 2 - h / 2
+        y = a.y + a.height / 2 - (tipsHeight ?? h) / 2
       } else if (y + h > innerHeight - 10) y = a.top - h - 10
       if (modal) {
         x = (innerWidth - w) / 2
@@ -235,12 +261,15 @@ export function Panel({
     const el = ref.current!
     const opener = open.opener ?? handoff ?? document.activeElement
     handoff = undefined
+    const colors = open.id === 'pigment' && opener?.closest('.palette')?.querySelector('.swatches')
+    const swatch = colors && (colors.querySelector('button[aria-pressed=true]') ?? colors.querySelector('button'))
     // A text field would take ⌘Z from a popover that leaves Undo working.
     const first = keyed
       ? el.querySelector<HTMLElement>('.item[aria-current="true"]') ??
         tabbable(el).find((c) => !c.closest('.panel-heading') && (modal || !c.matches('input:not([type=range]),select,textarea')))
       : undefined
-    ;(el.querySelector<HTMLElement>('[autofocus]') ?? first ?? el).focus({ preventScroll: true })
+    if (keyed && swatch instanceof HTMLElement) swatch.focus()
+    else (el.querySelector<HTMLElement>('[autofocus]') ?? first ?? el).focus({ preventScroll: true })
     // The notices sit above the dimmed page, so Tab can start outside.
     function trap(e: KeyboardEvent) {
       if (e.key !== 'Tab') return
@@ -260,13 +289,13 @@ export function Panel({
     return () => {
       document.removeEventListener('keydown', trap)
       const at = document.activeElement
-      const inside = !at || at === document.body || el.contains(at)
+      const inside = !at || at === document.body || el.contains(at) || (keyed && colors && colors.contains(at))
       handoff = opener
       queueMicrotask(() => {
         if (handoff !== opener) return
         handoff = undefined
         if (!inside || !(opener instanceof HTMLElement)) return
-        opener.focus({ preventScroll: true })
+        opener.focus({ preventScroll: !(keyed && colors) })
         // Escape also folds away the small screen's paint controls, hiding
         // an opener inside them. Their button stands in for it.
         if (document.activeElement !== opener)
@@ -276,26 +305,26 @@ export function Panel({
   }, [])
   return (
     <>
-      <div
-        class={'dismiss' + (modal ? ' dim' : '')}
+      {modal && <div
+        class="dismiss dim"
         onPointerDown={(e) => {
           e.preventDefault()
           close()
         }}
-      />
+      />}
       <div
         ref={ref}
+        id={'panel-' + open.id}
         class={'panel panel-' + open.id}
-        role="dialog"
+        role={open.id === 'pigment' ? 'region' : 'dialog'}
         aria-modal={modal || undefined}
         aria-label={title ?? names[open.id] ?? open.id}
         tabIndex={-1}
       >
         {title && (
           <div class="panel-heading">
-            {back && <Btn label="Back to brush settings" icon={ChevronLeft} size={17} onClick={back} />}
             <h2>{title}</h2>
-            <Btn label="Close" icon={X} size={17} onClick={close} />
+            <Btn label={open.id === 'pigment' ? 'Close next stroke comparison' : 'Close'} icon={X} size={17} onClick={close} />
           </div>
         )}
         {children}

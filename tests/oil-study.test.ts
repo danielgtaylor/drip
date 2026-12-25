@@ -96,7 +96,7 @@ test('a large oil brush can interrupt a water tick without overwriting its pendi
   assert.deepEqual(actual.at(32, 32)!.data, expected.at(32, 32)!.data)
 })
 
-test('a stationary round lays one oil coat at peak pressure before the first movement', () => {
+test('a stationary round lays one oil coat at peak pressure on lift', () => {
   const press = (ramp: number[], base: 'paper' | 'wet' | 'set') => {
     const layer = new Layer(128, 128)
     const point = { x: 64, y: 64, pressure: 1 }
@@ -108,9 +108,12 @@ test('a stationary round lays one oil coat at peak pressure before the first mov
       if (base === 'set') setOil(layer)
     }
     const stroke = new Stroke(layer, { ...brush, color: '#e84129' }, 'paint', 'cold', 8)
+    const before = height(layer, 64, 64)
     for (const pressure of ramp) stroke.to({ ...point, pressure })
-    // Inspect before lift. Crossing both tile seams must leave a solid,
-    // opaque oil mark with no pigment in the fluid channels.
+    assert.equal(height(layer, 64, 64), before)
+    stroke.finish()
+    // Crossing both tile seams must leave a solid, opaque oil mark
+    // with no pigment in the fluid channels.
     const tile = layer.at(64, 64)!
     const i = offset(64, 64)
     assert.equal(tile.data[i + W] + tile.data[i + M], 0)
@@ -125,11 +128,44 @@ test('a stationary round lays one oil coat at peak pressure before the first mov
   for (const base of ['paper', 'wet', 'set'] as const) {
     const direct = press([0.8], base)
     const gradual = press([0.05, 0.12, 0.24, 0.39, 0.52, 0.64, 0.7, 0.8, 0.8, 0.15], base)
-    assert.ok(Math.abs(gradual.volume / direct.volume - 1) < 0.005)
-    assert.ok(Math.abs(gradual.center - direct.center) < 0.001)
-    assert.ok(Math.abs(gradual.metal - direct.metal) < 0.001)
-    assert.equal(gradual.residue, base === 'wet' ? 1 : 0)
+    assert.deepEqual(gradual, direct)
+    if (base === 'wet') assert.ok(gradual.residue! > 0)
+    else assert.equal(gradual.residue, 0)
   }
+})
+
+test('squeezing just before or after a one-pixel move starts on the bristles without a round cap', () => {
+  for (const vertical of [false, true]) for (const nudge of [0, 1]) {
+    const layer = new Layer(192, 192)
+    const brush: Brush = { ...defaultBrush, medium: 'oil', size: 96 }
+    const stroke = new Stroke(layer, brush, 'paint', 'cold', 231)
+    const point = (step: number, pressure: number) =>
+      ({ x: vertical ? 64 : 64 + step, y: vertical ? 64 + step : 64, pressure })
+    stroke.to(point(0, 0.2))
+    if (nudge) stroke.to(point(nudge, 0.2))
+    stroke.to(point(nudge, 0.55))
+    stroke.to(point(nudge, 1))
+    stroke.to(point(96, 1))
+    stroke.finish()
+    // A disk would extend a full radius *behind* the starting point.
+    const back = point(-38, 1)
+    assert.equal(height(layer, back.x, back.y), 0)
+    assert.ok(height(layer, 64, 64) > 0)
+    assert.ok(height(layer, vertical ? 98 : 78, vertical ? 78 : 98) > 0)
+  }
+})
+
+test('easing off before moving starts a round at the held pressure and preserves its load', () => {
+  const draw = (pressures: number[]) => {
+    const layer = new Layer(192, 128)
+    const brush: Brush = { ...defaultBrush, medium: 'oil', size: 96, limited: true }
+    const stroke = new Stroke(layer, brush, 'paint', 'cold', 38)
+    for (const pressure of pressures) stroke.to({ x: 60, y: 64, pressure })
+    stroke.to({ x: 163, y: 64, pressure: 0.32 })
+    stroke.finish()
+    return [...layer.tiles.values()].map(t => t.data)
+  }
+  assert.deepEqual(draw([0.1, 1, 0.65, 0.32]), draw([0.32]))
 })
 
 test('a light round keeps a continuous point while a wide brush splits into tufts', () => {

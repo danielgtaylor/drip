@@ -10,9 +10,58 @@
   import { snapshot } from '../src/gpu/film.js'
   import { accelerate } from '../src/gpu/replay.js'
   import { restore } from '../src/studio.ts'
-  import { Layer } from '../src/paint.ts'
+  import { Layer, N, OIL, SIDE, STRIDE, W } from '../src/paint.ts'
+  import { SET } from '../src/oil.ts'
+  import { paintChanges } from '../src/render.ts'
   import { Stroke } from '../src/brush.ts'
   import { defaultBrush, defaultLight } from '../src/materials.ts'
+
+  function checkWetness(ps) {
+    const layer = new Layer(SIDE, SIDE)
+    const tile = layer.touch(0)
+    tile.damp = new Float32Array(N)
+    tile.body = new Uint16Array(N)
+    tile.oil = new Float32Array(4 * N)
+    tile.raised = true
+    layer.active.add(0)
+    layer.invalidate(0)
+    for (let i = 0; i < N; i++) {
+      // Include both sides of the dot/stripe boundary, damp paper,
+      // workable oil and set oil, with and without water on top.
+      const x = i % SIDE, y = Math.floor(i / SIDE)
+      if (y < 16) tile.data[i * STRIDE + W] = x < 32 ? .29 : .31
+      else if (y < 32) tile.damp[i] = .8
+      else {
+        tile.data[i * STRIDE + OIL] = 1
+        if (x >= 16) tile.body[i] = SET
+        if (x >= 48) tile.data[i * STRIDE + W] = 1
+      }
+    }
+    const context = () => {
+      const c = document.createElement('canvas')
+      c.width = c.height = SIDE
+      return c.getContext('2d')
+    }
+    const cpu = context(), gpu = context()
+    const page = createPage(ps, layer, 'cold')
+    try {
+      page.showWater(true)
+      page.present(defaultLight)
+      gpu.drawImage(page.overlay, 0, 0)
+      paintChanges(layer, context(), 'cold', defaultLight, Infinity, cpu)
+      // Compare premultiplied colors. The two canvases round at different steps.
+      const a = cpu.getImageData(0, 0, SIDE, SIDE).data
+      const b = gpu.getImageData(0, 0, SIDE, SIDE).data
+      if (!a[3]) throw Error('Missing CPU wetness')
+      for (let i = 0; i < a.length; i++) {
+        const channel = v => (i & 3) === 3 ? v[i] : v[i] * v[i | 3] / 255
+        if (Math.abs(channel(a) - channel(b)) > 2)
+          throw Error(`Wetness differs at byte ${i}: ${channel(a)} vs ${channel(b)}`)
+      }
+    } finally {
+      page.close()
+    }
+  }
 
   function sheet(ps) {
     const layer = new Layer(515, 387)
@@ -98,6 +147,7 @@
   async function check() {
     const ps = await programs()
     if (!ps) throw Error('WebGPU unavailable')
+    checkWetness(ps)
     const pages = [sheet(ps), sheet(ps)]
     const [sparse, dense] = pages
     const all = new Uint32Array(dense.count + 1)

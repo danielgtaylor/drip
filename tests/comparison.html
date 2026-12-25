@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en" data-vm="drip">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drip palette regression</title>
+<div id="app"></div>
+<output id="result" style="position:fixed;top:0;left:0;z-index:30;pointer-events:none;background:white">Testing the palette…</output>
+<script type="module">
+  // Open /tests/comparison.html with npm run dev. Isolate the studio before
+  // importing it, even when the developer also paints on this origin.
+  import { IDBFactory } from 'fake-indexeddb'
+  const q = s => document.querySelector(s)
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+  function check(value, message) {
+    if (!value) throw Error(message)
+  }
+  async function until(ready) {
+    const start = performance.now()
+    while (!ready()) {
+      check(performance.now() - start < 10000, 'Timed out waiting for ' + ready)
+      await frame()
+    }
+  }
+  const key = key => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+  const swatch = name => q('.palette .swatches [aria-label="' + name + '"]')
+  const panel = () => q('.panel-pigment')
+  const samples = () => [...panel().querySelectorAll('img')].map(i => i.src)
+  async function run() {
+    Object.defineProperty(window, 'indexedDB', { value: new IDBFactory() })
+    for (const key of ['localStorage', 'sessionStorage'])
+      Object.defineProperty(window, key, { value: { length: 0, getItem: () => null, setItem() {}, removeItem() {} } })
+    Object.defineProperty(navigator, 'storage', { value: undefined })
+    window.dripImporting = true
+    await import('../src/main.tsx')
+    const { library } = await import('../src/library.ts')
+    await until(() => window.dripFlush && q('.art'))
+    // Freeze the clock so the log cannot gain water steps between checks.
+    q('[aria-label="Drying time"]').click()
+    await frame()
+    q('[aria-label="Pause"]').click()
+    key('Escape')
+    await frame()
+    const surface = q('.surface')
+    surface.setPointerCapture = () => {} // Synthetic events have no OS pointer.
+    const { x, y, width, height } = q('.art').getBoundingClientRect()
+    const mouse = { pointerId: 1, pointerType: 'mouse', isPrimary: true, bubbles: true, cancelable: true }
+    function stroke() {
+      for (const [type, u] of [['down', .25], ['move', .45], ['up', .45]])
+        surface.dispatchEvent(new PointerEvent('pointer' + type, {
+          ...mouse, clientX: x + u * width, clientY: y + .4 * height, buttons: type === 'up' ? 0 : 1,
+        }))
+    }
+    async function log() {
+      check(await window.dripFlush(), 'Could not flush the test painting')
+      return (await library.read()).log
+    }
+    stroke()
+    await until(() => q('.compare-rinse'))
+    const before = await log()
+    const drawer = q('.inspector-trigger')
+    if (drawer.getClientRects().length) drawer.click()
+    await frame()
+    const strip = q('.compare-rinse')
+    const blue = strip.querySelector('.tip-strip').getAttribute('aria-label')
+    check(blue.includes('Ultramarine'), 'No retained blue')
+    strip.click()
+    await frame()
+    const initial = panel()
+    check(initial && samples()[0] === samples()[1], 'Blue should match')
+    check(q('#' + strip.getAttribute('aria-controls')) === initial && strip.getAttribute('aria-expanded') === 'true',
+      'Strip does not identify the open preview')
+    const grid = q('.palette .swatches')
+    grid.dispatchEvent(new PointerEvent('pointerdown', { ...mouse, buttons: 1, pointerType: 'touch' }))
+    await frame()
+    check(panel() === initial, 'Starting a scroll between swatches closed the comparison')
+    for (const color of ['Vermilion', 'Lemon Yellow', 'Ultramarine']) {
+      const button = swatch(color)
+      const target = button.querySelector('img')
+      const previous = samples()
+      const rect = button.getBoundingClientRect()
+      check(button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+        'Cannot reach ' + color)
+      // A click alone misses outside-press dismissal in the capture phase.
+      target.dispatchEvent(new PointerEvent('pointerdown', { ...mouse, buttons: 1 }))
+      await frame()
+      check(panel() === initial, 'Pointer down closed the comparison')
+      target.dispatchEvent(new PointerEvent('pointerup', mouse))
+      target.click()
+      await frame()
+      check(panel() === initial && button.getClientRects().length, 'Palette or comparison disappeared')
+      check(button.getAttribute('aria-pressed') === 'true' && panel().querySelector('[role=status]').textContent.includes(color),
+        'Stale selection for ' + color)
+      const [held, rinsed] = samples()
+      check(held !== previous[0] && rinsed !== previous[1], 'Samples did not update')
+      check((held === rinsed) === (color === 'Ultramarine'), 'Wrong mix for ' + color)
+      check(Math.abs(button.getBoundingClientRect().y - rect.y) < 1, 'The swatch moved during selection')
+      check(strip.querySelector('.tip-strip').getAttribute('aria-label') === blue, 'Palette replaced retained paint')
+    }
+    key('Escape')
+    await frame()
+    check(!panel() && strip.getClientRects().length, 'Escape should close just the comparison')
+    key('Tab')
+    strip.focus()
+    strip.click()
+    await frame()
+    check(document.activeElement === swatch('Ultramarine'), 'Keyboard did not reach selected swatch')
+    swatch('Vermilion').focus()
+    swatch('Vermilion').click()
+    await frame()
+    check(panel() && samples()[0] !== samples()[1], 'Keyboard selection failed')
+    key('Escape')
+    await frame()
+    check(document.activeElement === strip && !panel(), 'Escape did not return focus')
+    strip.click()
+    await frame()
+    stroke()
+    await frame()
+    check(!panel(), 'Canvas press did not dismiss the comparison')
+    check(before === await log(), 'The preview changed the painting')
+    const choose = async (selector, name) => {
+      const button = [...document.querySelectorAll(selector)].find(el => el.textContent.trim() === name)
+      button.click()
+      await frame()
+    }
+    await choose('.inspector .segments button', 'Oil')
+    q('[aria-label="Oil paint tips"]').click()
+    await frame()
+    await choose('.oil-help .segments button', 'Load')
+    const [light, full] = document.querySelectorAll('.oil-comparison img')
+    check(light.src !== full.src && light.width > 160, 'Load comparison is missing or too small')
+    check(q('.oil-comparison').textContent.includes('Light load'), 'Missing load labels')
+    check(before === await log(), 'Oil Tips changed the painting')
+  }
+  run().then(() => q('#result').textContent = 'PASS', e => {
+    q('#result').textContent = 'FAIL ' + e
+    throw e
+  })
+</script>
+</html>

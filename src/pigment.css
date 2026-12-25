@@ -1,0 +1,75 @@
+.brush-load .btn.compare-rinse {
+  flex: 1;
+  margin: 0;
+  padding-inline: 0;
+  background: transparent;
+  justify-content: flex-start;
+}
+.brush-load .btn.compare-rinse:is(:hover, [aria-expanded="true"]) {
+  background: #eef4ff;
+}
+.pigment-comparison {
+  font-size: 13px;
+  line-height: 1.45;
+}
+.pigment-comparison p {
+  margin: 8px 0 0;
+}
+.pigment-comparison .mix-info {
+  /* Keep the palette steady when the comparison changes from one line to two. */
+  min-height: 2.9em;
+}
+.mix-info span { display: block; }
+.pigment-comparison strong {
+  display: block;
+  margin: 12px 0 4px;
+  color: #565f6b;
+  font-size: 12px;
+  font-weight: 550;
+}
+.pigment-comparison img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid #15203022;
+  border-radius: 8px;
+}
+@media (max-width: 649px) {
+  .palette .panel-pigment {
+    position: static;
+    width: auto;
+    max-height: none;
+    overflow: visible;
+    margin-top: 8px;
+    padding: 7px 0;
+    border-radius: 0;
+    box-shadow: none;
+    border-block: 1px solid var(--line);
+  }
+}
+@media (min-width: 650px) {
+  /* Short landscape window. Leave space for the drawer's close button. */
+  .palette .panel-pigment {
+    right: calc(var(--drawer, 248px) + 60px);
+    width: min(304px, 100vw - var(--drawer, 248px) - 72px);
+    top: 50%;
+    translate: 0 -50%;
+  }
+}
+.palette .panel-pigment + .swatches {
+  margin-top: 8px;
+}
+.palette .panel-pigment .panel-heading {
+  margin: 0;
+}
+.palette .pigment-comparison {
+  font-size: 12px;
+}
+.palette .pigment-samples {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.palette .pigment-comparison :is(p, strong) {
+  margin: 4px 0;
+}

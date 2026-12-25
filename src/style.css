@@ -344,6 +344,13 @@ main::before {
   will-change: transform;
   z-index: 1;
 }
+.cursor.scatter {
+  border-style: dashed;
+  background:
+    radial-gradient(circle at 43% 26%, #20263299 1px, #fff8 1.5px, transparent 2px),
+    radial-gradient(circle at 61% 62%, #20263299 1.5px, #fff8 2px, transparent 2.5px),
+    radial-gradient(circle at 25% 58%, #20263299 1px, #fff8 1.5px, transparent 2px);
+}
 .card,
 .panel,
 .beside {
@@ -400,6 +407,49 @@ main::before {
   color: var(--blue);
   font-size: 10px;
   font-weight: 600;
+}
+.tools .tip-strip { width: 78%; flex: none; gap: 1px; }
+.tools .tip-strip i { height: 14px; }
+.tools .tip-strip svg { width: 10px; }
+@media (hover: hover) and (pointer: fine) {
+  .tools [data-tip]::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: calc(100% + 16px);
+    background: #22272df5;
+    color: white;
+    border-radius: 8px;
+    padding: 7px 10px;
+    font-size: 12px;
+    pointer-events: none;
+    opacity: 0;
+  }
+  .tools [data-tip]:is(:hover, :focus-visible)::after {
+    opacity: 1;
+    transition: opacity .1s .22s;
+  }
+  @media (orientation: portrait) and (min-width: 651px) and (min-height: 928px),
+    (max-width: 650px) and (min-height: 531px) {
+    .tools [data-tip]::after {
+      position: fixed;
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: 90vw;
+      white-space: normal;
+      bottom: calc(100% + 12px);
+    }
+  }
+  @media (orientation: portrait) and (min-width: 651px) and (min-height: 928px) {
+    .tools [data-tip]::after { top: calc(100% + 12px); bottom: auto; }
+  }
+  @media (max-width: 530px) {
+    .tools [data-tip]::after { bottom: 130px; }
+  }
+}
+/* Keep the one-tap rinse on the tools when the palette is folded away. */
+@media (min-width: 801px) and (min-height: 634px),
+  (orientation: portrait) and (min-width: 651px) and (min-height: 928px) {
+  .tools .rinse { display: none; }
 }
 .tools .tool-sample {
   margin-top: 15px;
@@ -554,6 +604,78 @@ main::before {
 }
 .range { --vm-slider-height: 33px; }
 .range + .range { margin-top: 6px; }
+.pressure-row,
+.brush-load,
+.tip-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.pressure-row { margin: -4px 0 3px; }
+.pressure-row .btn,
+.brush-load .btn {
+  color: var(--blue);
+  height: 28px;
+  gap: 4px;
+  padding-inline: 4px;
+  font-size: 12px;
+}
+.pressure-row .btn:first-child {
+  color: var(--secondary);
+  flex: 1;
+  padding-left: 0;
+}
+.pressure-row span {
+  color: var(--blue);
+  margin-left: auto;
+}
+.brush-load {
+  margin-top: 6px;
+  color: var(--secondary);
+  font-size: 12px;
+  font-weight: 510;
+  white-space: nowrap;
+}
+.brush-load .btn {
+  margin-left: auto;
+  background: #eef4ff;
+  padding-inline: 7px;
+}
+.brush-load + .swatches { margin-top: 10px; }
+.tip-strip {
+  flex: 1;
+  gap: 3px;
+  color: #966612;
+}
+.tip-strip i {
+  flex: 1;
+  position: relative;
+  height: 20px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px #15203033;
+  overflow: hidden;
+}
+.tip-strip i::after,
+.hairs i::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.tip-strip i::after {
+  background: var(--flakes);
+  mask-image: linear-gradient(124deg, transparent 16%, #0008 27%, transparent 34%, transparent 68%, #0006 75%, transparent 86%);
+}
+.hairs i {
+  border-radius: 3px;
+  clip-path: polygon(0 0, 100% 0, 99% 84%, 93% 88%, 91% 79%, 88% 95%, 75% 90%, 72% 98%, 58% 93%, 52% 100%, 42% 93%, 38% 97%, 22% 91%, 16% 96%, 14% 82%, 11% 90%, 1% 83%);
+}
+.hairs i::before {
+  background:
+    linear-gradient(#10152240, #fff1 48%, transparent 62%),
+    repeating-linear-gradient(92deg, transparent 0 1px, #fff2 1.5px, #1015222e 2px, transparent 3px 4px);
+}
+.oil-help p { margin: 6px 0; }
+.oil-help p:last-child { margin-bottom: 0; }
 output {
   font-variant-numeric: tabular-nums;
   color: #656a72;
@@ -821,11 +943,9 @@ h2 {
 .panel-light .range {
   margin-top: 9px;
 }
+.panel-oilHelp { width: 310px; }
 .panel-pressure {
   width: 304px;
-}
-.panel-pressure .panel-heading .btn:first-child {
-  margin-left: -9px;
 }
 .panel-pressure .hint {
   margin-top: 9px;
@@ -1325,7 +1445,8 @@ kbd {
   box-shadow: 0 2px 6px #2222;
   pointer-events: none;
 }
-.surface:active ~ .tool-name { visibility: hidden; }
+.surface:active ~ .quick { visibility: hidden; }
+.notice.quick { width: max-content; text-align: center; }
 /* Screen readers announce changes to a region that is already there, not
    a notice inserted along with its text. */
 .announce {
@@ -1920,14 +2041,8 @@ kbd {
     display: none;
   }
   .mobile-actions { flex-direction: column-reverse; }
-  .notice.tool-name {
-    right: calc(env(safe-area-inset-right) + var(--gutter));
-    bottom: calc(env(safe-area-inset-bottom) + var(--gutter));
-    left: auto;
-    transform: none;
-    max-width: 82px;
-    padding: 6px;
-    text-align: center;
+  .notice.quick {
+    padding: 7px 10px;
   }
   .welcome { bottom: 62px; }
 }
@@ -1980,7 +2095,7 @@ kbd {
     --tools: 54px;
     --pad: 16px;
     --bar-height: 50px;
-    --rack-height: 326px;
+    --rack-height: 354px;
   }
   .frame {
     left: calc(var(--gutter) + var(--ref));
@@ -2030,6 +2145,7 @@ kbd {
     height: auto;
     gap: 12px;
   }
+  .inspector .brush-settings:has(.toggle) { padding-block: 12px; }
   .inspector .brush-settings,
   .inspector .palette {
     width: min(37%, 288px);
@@ -2137,6 +2253,53 @@ kbd {
   font-size:12px;
   line-height:1.5;
   margin:14px 0 0;
+}
+.brush-settings:has(.toggle) .smudge-hint { margin: 7px 0; }
+.wetness-clock {
+  line-height: 1.2;
+  font-size: 12px;
+}
+.wetness-layer {
+  display: block;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 380px) {
+  .wetness-clock { font-size: 11px; }
+  .dock:has(.wetness-clock) .btn { padding-inline: 3px; }
+}
+.wetness-scope,
+.wetness-key {
+  overflow-wrap: anywhere;
+}
+.wetness-key {
+  font-size: 12px;
+  color: var(--secondary);
+}
+.water-key {
+  display: flex;
+  justify-content: space-between;
+  margin-block: 5px;
+  color: var(--vm-ink);
+}
+.water-key span::before {
+  content: '';
+  display: inline-block;
+  vertical-align: -2px;
+  width: 14px;
+  height: 13px;
+  border-radius: 3px;
+  margin-right: 4px;
+  background: repeating-linear-gradient(135deg, #f9fcff 0 1px, #141f35 1px 2.5px, #63d9f5 2.5px 7px);
+}
+.water-key span:nth-child(2)::before {
+  background:
+    radial-gradient(#141f35 1.4px, transparent 1.6px) 0 0.7px / 7px 7px,
+    radial-gradient(#f9fcff 1.5px, transparent 1.7px) 0 -0.7px / 7px 7px #c4aaf1;
+}
+.water-key span:last-child::before {
+  background: repeating-linear-gradient(45deg, #f9fcff 0 1px, #141f35 1px 2.5px, #ffc66a 2.5px 7px);
 }
 /* On narrow screens, use the free space opposite the brush controls for
    the picker, hand and rinse. Leave the full height between the two rows
@@ -2373,7 +2536,10 @@ kbd {
   background: var(--control);
   overflow: hidden;
 }
-.pickup-profile i { flex: 1; }
+.pickup-profile i {
+  flex: 1;
+  background-image: linear-gradient(transparent, rgba(255,255,255,calc(.6 * var(--metal))) 42%, transparent 65%);
+}
 .oil-finish {
   border-top: 1px solid var(--line);
   display: flex;
@@ -2434,22 +2600,41 @@ kbd {
   .oil-inspector .oil-rack {gap: 2px; margin-bottom: 3px;}
 }
 @media (min-width: 801px) and (min-height:634px) and (max-height: 864px) {
-  .oil-inspector {max-height: calc(100% - 12px);}
+  .inspector {max-height: calc(100% - 12px);}
 }
-@media (orientation: portrait) and (min-width: 651px) and (min-height: 928px) {
+/* Keep Layers within reach while checking a wash. In the portrait rack
+   the key needs to fit inside the brush card itself. */
+@media (min-width: 801px) and (min-height: 634px) and (max-height: 910px) {
+  .inspector:has(.brush-settings .toggle) { gap: 7px; }
+  .inspector:has(.brush-settings .toggle) .card { padding-block: 9px; }
+  .brush-settings:has(.toggle) + .palette .swatches { margin-block: 6px; }
+  .inspector:has(.wetness-key) .layers-trigger { height: 44px; }
+}
+@media (min-width: 801px) and (min-height: 634px) and (max-height: 910px),
+  (orientation: portrait) and (min-width: 651px) and (min-height: 928px) {
+  .inspector .brush-settings:has(.wetness-key) { padding-block: 9px; }
+  .brush-settings:has(.toggle) .brush-select { margin-block: 6px; }
+  .brush-settings:has(.toggle) .smudge-hint { margin: 4px 0; }
+  .brush-settings .water-key { margin-block: 3px; }
+}
+@media (orientation: portrait) and (min-width: 651px) and (min-height: 928px),
+  (min-width: 801px) and (min-height: 634px) and (max-height: 910px),
+  (max-width: 530px) {
   /* Keep the paper still when switching media. Pair the four knife
      adjustments below the full-width Size control. */
   .brush-settings:has(.blade-row) {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(107px, 1fr) minmax(0, 1fr);
     column-gap: 6px;
   }
   .brush-settings:has(.blade-row) > * { grid-column: 1 / -1; }
   .brush-settings:has(.blade-row) > .range + .range {
     grid-column: auto;
-    padding-inline: 6px;
+    padding-inline: 5px;
     font-size: 12px;
   }
+}
+@media (orientation: portrait) and (min-width: 651px) and (min-height: 928px) {
   .oil-inspector .card {padding: 12px;}
   .oil-inspector .brush-select {margin-block: 6px;}
   .oil-inspector .brush-settings .range {min-height: 29px;}
@@ -2546,6 +2731,8 @@ kbd {
     right: -2px;
   }
   .pairs .btn::after,
+  .pressure-row .btn::after,
+  .brush-load .btn::after,
   .oil-colors .btn::after,
   .playbar .btn::after {
     inset: -1.5px;
