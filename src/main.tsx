@@ -436,6 +436,7 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
   // canvas puts the card away for the session.
   const welcome = useRef<HTMLDivElement>(null),
     greeted = useRef(false),
+    askedToKeep = useRef(false),
     painted = useRef<boolean>()
   painted.current ??= paintedBefore()
   // An opened example says what to try until the canvas is touched or the
@@ -470,16 +471,20 @@ function App({ warning, autosave }: { warning: string; autosave: Off }) {
         setOfferPen(true)
       }
     }
+    // Ask from the first real gesture of each visit. A browser that refuses
+    // a new site can agree once Drip is installed or used often. A refusal or
+    // a private browser must not prevent drawing or ordinary IndexedDB saves.
+    if (!askedToKeep.current) {
+      askedToKeep.current = true
+      if (!window.webkit?.messageHandlers?.save) {
+        try { void navigator.storage?.persist?.().catch(() => {}) } catch {}
+      }
+    }
     if (painted.current) return
     painted.current = true
     try {
       localStorage.setItem(paintedKey, '1')
     } catch {}
-    // Ask from the first real gesture. A refusal or a private browser
-    // must not prevent drawing or ordinary IndexedDB saves.
-    if (!window.webkit?.messageHandlers?.save) {
-      try { void navigator.storage?.persist?.().catch(() => {}) } catch {}
-    }
   }
   const rinse = (notify = false) => {
     if (comparing) close()
