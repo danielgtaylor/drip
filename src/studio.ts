@@ -112,7 +112,7 @@ export function canvas(w: number, h: number) {
   c.height = h
   return c
 }
-export function paperSwatch(id: Paper) {
+function paperSwatch(id: Paper) {
   const c = canvas(PAPER_SIDE, PAPER_SIDE)
   c.getContext('2d')!.putImageData(new ImageData(paperPixels(id), PAPER_SIDE, PAPER_SIDE), 0, 0)
   return c

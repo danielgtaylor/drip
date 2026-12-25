@@ -153,7 +153,11 @@ type Engine = {
     raised: number,
   ) => number
 }
-const bytes = Uint8Array.from(atob(binary), (c) => c.charCodeAt(0))
+// Plain loops here and below. A callback for each element is much slower,
+// and the app waits for this module before it can show anything.
+const text = atob(binary)
+const bytes = new Uint8Array(text.length)
+for (let i = 0; i < bytes.length; i++) bytes[i] = text.charCodeAt(i)
 export const engine = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports as unknown as Engine
 const base = Number(engine.__heap_base.value)
 export const stride = engine.blockSize()
@@ -178,7 +182,8 @@ export let pixelBytes = new Uint8ClampedArray(engine.memory.buffer, pixelPtr, 16
 
 // Mixed-scale surface wells. The ridges govern the motion of a film on oil.
 const surface = texture('cold')
-export const wells = Float32Array.from(pools, (p, i) => 0.29 * p + 0.68 * surface[i] - noise[i] * 0.23)
+export const wells = new Float32Array(pools.length)
+for (let i = 0; i < wells.length; i++) wells[i] = 0.29 * pools[i] + 0.68 * surface[i] - noise[i] * 0.23
 floats.set(pools, engine.buffer(11) / 4)
 floats.set(wells, engine.buffer(1) / 4)
 floats.set(noise, engine.buffer(2) / 4)

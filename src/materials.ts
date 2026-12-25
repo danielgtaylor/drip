@@ -213,17 +213,22 @@ export const SIDE = 512
 export const index = (x: number, y: number) => ((y & 511) << 9) | (x & 511)
 function field(step: number, salt: number) {
   const rand = randomSource(salt)
+  const b = new Float32Array(SIDE * SIDE)
+  for (let i = 0; i < b.length; i++) b[i] = rand() * 2 - 1
+  if (step === 1) return b
+  // Blend the four corners of each cell. Read them once per cell, because
+  // these maps are built while the app starts.
   const a = new Float32Array(SIDE * SIDE)
-  const b = Float32Array.from(a, () => rand() * 2 - 1)
-  for (let y = 0; y < SIDE; y++)
-    for (let x = 0; x < SIDE; x++) {
-      const u = x % step,
-        v = y % step,
-        l = x - u,
-        t = y - v
-      const p = b[index(l, t)] * (step - u) + b[index(l + step, t)] * u
-      const q = b[index(l, t + step)] * (step - u) + b[index(l + step, t + step)] * u
-      a[index(x, y)] = (p * (step - v) + q * v) / (step * step)
+  for (let t = 0; t < SIDE; t += step)
+    for (let l = 0; l < SIDE; l += step) {
+      const nw = b[index(l, t)], ne = b[index(l + step, t)]
+      const sw = b[index(l, t + step)], se = b[index(l + step, t + step)]
+      for (let v = 0; v < step; v++)
+        for (let u = 0, i = index(l, t + v); u < step; u++, i++) {
+          const p = nw * (step - u) + ne * u
+          const q = sw * (step - u) + se * u
+          a[i] = (p * (step - v) + q * v) / (step * step)
+        }
     }
   return a
 }
@@ -267,17 +272,18 @@ export function texture(id: Paper) {
   return relief
 }
 
-export function paperPixels(id: Paper) {
+// The top left corner of the sheet. By default, one full repeat.
+export function paperPixels(id: Paper, side = SIDE) {
   const relief = texture(id),
     { depth, base } = papers[id]
-  const out = new Uint8ClampedArray(relief.length * 4)
-  for (let i = 0; i < relief.length; i++) {
-    const x = i & 511,
-      y = i >> 9
-    const slope = relief[index(x + 1, y + 1)] - relief[index(x - 1, y - 1)]
-    const brightness = (relief[i] * 6 + slope * 10 + noise[i] * 4 - 1.5) * depth
-    for (let c = 0; c < 3; c++) out[i * 4 + c] = base[c] + brightness
-    out[i * 4 + 3] = 255
-  }
+  const out = new Uint8ClampedArray(side * side * 4)
+  for (let y = 0, j = 0; y < side; y++)
+    for (let x = 0; x < side; x++, j += 4) {
+      const i = index(x, y)
+      const slope = relief[index(x + 1, y + 1)] - relief[index(x - 1, y - 1)]
+      const brightness = (relief[i] * 6 + slope * 10 + noise[i] * 4 - 1.5) * depth
+      for (let c = 0; c < 3; c++) out[j + c] = base[c] + brightness
+      out[j + 3] = 255
+    }
   return out
 }

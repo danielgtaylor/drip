@@ -1,8 +1,8 @@
-import { canvas, paperSwatch } from './studio.ts'
+import { canvas } from './studio.ts'
 import { Layer } from './paint.ts'
 import { Stroke } from './brush.ts'
 import { paintChanges } from './render.ts'
-import { clamp, defaultBrush, defaultLight, index, noise, paints, papers, pools, rgb, texture } from './materials.ts'
+import { clamp, defaultBrush, defaultLight, index, noise, paints, paperPixels, papers, pools, rgb, texture } from './materials.ts'
 import type { Paper, Medium, Shape, Brush, Light, Residue } from './materials.ts'
 import { pickupOnly, type OilLoad } from './pickup.ts'
 
@@ -11,12 +11,18 @@ import { pickupOnly, type OilLoad } from './pickup.ts'
 const fixed = new Map<string, string>()
 const mixed = new Map<string, string>()
 const palette = new Set<string>(paints.map(([, color]) => color))
+
+// Each picture is read back once, as a PNG. Keep its pixels in main memory,
+// because fetching them from the GPU takes longer than drawing them.
+function picture(width: number, height: number) {
+  const c = canvas(width, height)
+  return { c, ctx: c.getContext('2d', { willReadFrequently: true })! }
+}
+
 export const paperIcon = (id: Paper) =>
   recent(fixed, Infinity, id, () => {
-    const c = canvas(68, 68)
-    const ctx = c.getContext('2d')!
-    ctx.drawImage(paperSwatch(id), 0, 0)
-    const image = ctx.getImageData(0, 0, 68, 68)
+    const { c, ctx } = picture(68, 68)
+    const image = new ImageData(paperPixels(id, 68), 68, 68)
     const relief = texture(id)
     for (let y = 0; y < 68; y++)
       for (let x = 0; x < 68; x++) {
@@ -31,8 +37,7 @@ export const paperIcon = (id: Paper) =>
 export const hasDab = (color: string) => fixed.has(color) || mixed.has(color)
 export const dab = (color: string) =>
   recent(palette.has(color) ? fixed : mixed, palette.has(color) ? Infinity : 16, color, () => {
-    const c = canvas(96, 96),
-      ctx = c.getContext('2d')!
+    const { c, ctx } = picture(96, 96)
     const image = ctx.createImageData(96, 96),
       out = image.data
     const channels = rgb(color)
@@ -117,8 +122,7 @@ export function preview(shape: Shape, color: string, medium: Medium, options: Br
     layer.margins.set(margins)
     layer.direct = new Map(direct)
     layer.shadows.clear()
-    const c = canvas(212, 72),
-      ctx = c.getContext('2d')!
+    const { c, ctx } = picture(212, 72)
     paintChanges(layer, ctx, paper, light)
     ctx.globalCompositeOperation = 'destination-over'
     ctx.fillStyle = 'rgb(' + papers[paper].base.join(',') + ')'
