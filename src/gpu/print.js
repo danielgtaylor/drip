@@ -1,4 +1,4 @@
-import { programs, proofProgram, guideProgram, bind, dispatch } from './device.js'
+import { programs, proofProgram, guideProgram, bind, dispatch, listBytes } from './device.js'
 import { createPage, fits, tileCount } from './page.js'
 
 // A band is only an output window. Sampling, shadow rays and normals have
@@ -16,7 +16,8 @@ export async function printer(studio, sheets, scale, rows, stock) {
     size: pitch * rows,
     usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
   })
-  const strip = d.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  // The shaders also bind a list of tiles, which only the zoomed view fills.
+  const strip = d.createBuffer({ size: listBytes, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const output = d.createTexture({
     size: [width, rows],
     format: 'rgba8unorm',
@@ -80,18 +81,18 @@ export async function printer(studio, sheets, scale, rows, stock) {
       const bindings = page.printBindings()
       // Zoom and print derive their bristle directions from the same live
       // height field. The strip buffer is reused after this submission.
-      d.queue.writeBuffer(strip, 0, new Uint32Array([0, 0, layer.width, layer.height]))
+      d.queue.writeBuffer(strip, 0, new Uint32Array([width, layer.height * scale, 0, 0, scale, 0]))
       const enc = d.createCommandEncoder()
       const pass = enc.beginComputePass()
       dispatch(pass, axes, bind(d, axes, {
-        0: bindings[0], 1: page.state, 4: bindings[4], 5: page.traps, 6: guide, 7: strip,
+        0: bindings[0], 1: page.state, 4: bindings[4], 5: page.traps, 6: guide, 11: strip, 15: strip,
       }), Math.ceil(layer.width / 8), Math.ceil(layer.height / 8))
       pass.end()
       d.queue.submit([enc.finish()])
       maps.get(sheet).group = bind(
         d,
         pipeline,
-        { ...page.printBindings(), 9: output, 11: strip, 12: relief, 13: guide },
+        { ...page.printBindings(), 9: output, 11: strip, 12: relief, 13: guide, 15: strip },
         { 14: sample },
       )
     }

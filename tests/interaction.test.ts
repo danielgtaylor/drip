@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { projectAccept } from '../src/filenames.ts'
 import { BrushPressure, FingerRange, strokeTool, type PressureSettings } from '../src/pressure.ts'
-import { visibleCrop, exposed, tileWindow, pansCanvas, transformView } from '../src/viewport.ts'
+import { visibleCrop, exposed, changed, tileWindow, pansCanvas, transformView } from '../src/viewport.ts'
 import { tiltDegrees, tiltFromHandle, tiltHandle, withTilt } from '../src/tilt.ts'
 
 test('gentle tilts get more dial travel and round-trip with their direction intact', () => {
@@ -212,4 +212,12 @@ test('diagonal pans shade each newly exposed pixel once, including reversals and
           assert.equal(count, Number(x < 50 || x >= 50 + w || y < 70 || y >= 70 + h))
         }
     }
+})
+
+test('a changed rectangle redraws its surroundings within the crop and nothing beyond', () => {
+  const crop = { x: 101, y: 60, w: 640, h: 384, scale: 2 }
+  assert.deepEqual(changed(crop, [100, 90, 130, 111]), [[84, 66, 188, 168]])
+  assert.deepEqual(changed(crop, [0, 0, 60, 40]), [[31, 32, 101, 60]])
+  assert.deepEqual(changed(crop, [0, 0, 1800, 1200]), [[640, 384, 101, 60]])
+  assert.deepEqual(changed(crop, [0, 0, 44, 1200]), [])
 })

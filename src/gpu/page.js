@@ -8,6 +8,9 @@ import { showIntercoat, showThrough } from '../oil.ts'
 import { N, dispersion } from '../paint.ts'
 
 const stride = 24
+const union = (a, b) => a
+  ? [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]
+  : b
 export const tileCount = (l) => l.cols * Math.ceil(l.height / 64)
 export function fits(ps, l) {
   const n = tileCount(l) + 1
@@ -101,14 +104,26 @@ export function createPage(ps, l, id, printing = false, keys) {
   function mark(left, top, right, bottom) {
     // Includes smudges that pull wash outside the oil footprint.
     p.dirty = true
-    touched = touched
-      ? [Math.min(touched[0], left), Math.min(touched[1], top), Math.max(touched[2], right), Math.max(touched[3], bottom)]
-      : [left, top, right, bottom]
+    touched = union(touched, [left, top, right, bottom])
     if (!p.modified) return
     for (let y = top & ~63; y < bottom; y += 64)
       for (let x = left & ~63; x < right; x += 64) p.modified.add(l.key(x, y))
   }
   const brush = printing ? null : pen(d, ps, l, { base, traps, mark, air }, id)
+  // The zoomed view draws less often than the sheet. Collect what changed
+  // since the frame it last drew: a rectangle of contacts and edits, and the
+  // first and last water step. The tiles those steps moved carry their stamps.
+  let change = {}, since = 0
+  function changes(frame) {
+    const result = frame === since ? change : { whole: true }
+    change = {}
+    since = p.frame
+    return result
+  }
+  function clearFlow() {
+    d.queue.writeBuffer(flowTiles, 0, new Uint32Array(count + 1))
+    if (change.first) change.whole = true
+  }
   const p = {
     ps,
     layer: l,
@@ -124,6 +139,8 @@ export function createPage(ps, l, id, printing = false, keys) {
     flowed: false,
     uploaded: new Set(),
     modified: new Set(),
+    changes,
+    clearFlow,
     serial: 0,
     frame: 0,
     wet: l.active.size > 0,
@@ -146,7 +163,7 @@ export function createPage(ps, l, id, printing = false, keys) {
       p.modified = null
       p.wet = wet
       p.serial++
-      shadeAll = p.dirty = true
+      change.whole = shadeAll = p.dirty = true
     },
     present,
     // Draw the finished texture to the canvas again, without relighting.
@@ -158,7 +175,7 @@ export function createPage(ps, l, id, printing = false, keys) {
     close,
     upload,
     oilWrite(keys, mixed) {
-      if (mixed && p.wet) shadeAll = true
+      if (mixed && p.wet) change.whole = shadeAll = true
       if (mixed && p.modified) for (const k of keys) p.modified.add(k)
       reserveOil(keys, true, mixed)
       trace = p.dirty = true
@@ -325,6 +342,12 @@ export function createPage(ps, l, id, printing = false, keys) {
       drive = 0.15 / Math.max(1, Math.abs(x) + Math.abs(y))
     const { absorb, spread, tooth } = papers[id]
     const phase = tick & 3
+    // A nonzero step stamp exactly representable in f32. Reusing
+    // a stamp on wrap or undo can only include extra tiles.
+    const stamp = (tick & 0xffffff) + 1
+    change.first ??= stamp
+    if (stamp < change.first) change.whole = true
+    change.last = stamp
     const rate = dispersion(spread, g, phase) * (water.diffusion / 50)
     d.queue.writeBuffer(
       cfg,
@@ -333,9 +356,7 @@ export function createPage(ps, l, id, printing = false, keys) {
         l,
         [x * drive, y * drive, absorb, spread * 0.118],
         [tooth, water.diffusion / 50, water.edge / 50, 2 ** ((water.drying - 50) / 25)],
-        // A nonzero step stamp exactly representable in f32. Reusing
-        // a stamp on wrap or undo can only include extra tiles.
-        [phase, rate, (tick & 0xffffff) + 1, g],
+        [phase, rate, stamp, g],
       ),
     )
     const enc = d.createCommandEncoder()
@@ -389,6 +410,8 @@ export function createPage(ps, l, id, printing = false, keys) {
     // and the slopes beside them. Any other pending change needs a full pass.
     const local = touched && !shadeAll && !trace && !printing && !edits?.length && light === next
     if (touched && !local) shadeAll = true
+    if (touched) change.area = union(change.area, touched)
+    if (light !== next || (trace && !edits?.length)) change.whole = true
     if (local) {
       const [left, top, right, bottom] = touched
       x0 = Math.max(0, left - 8) & ~7
@@ -396,7 +419,7 @@ export function createPage(ps, l, id, printing = false, keys) {
       nx = Math.ceil((Math.min(w, right + 8) - x0) / 8)
       ny = Math.ceil((Math.min(h, bottom + 8) - y0) / 8)
       nz = 1
-    } else if (edits?.length && !printing && light === next) {
+    } else if (edits?.length) {
       let left = l.cols, right = 0, top = Math.ceil(h / 64), bottom = 0
       for (const key of edits) {
         const x = key % l.cols, y = Math.floor(key / l.cols)
@@ -405,11 +428,18 @@ export function createPage(ps, l, id, printing = false, keys) {
         right = Math.max(right, x + 1)
         bottom = Math.max(bottom, y + 1)
       }
-      x0 = Math.max(0, left * 64 - 32)
-      y0 = Math.max(0, top * 64 - 32)
-      nx = Math.ceil((Math.min(w, right * 64 + 32) - x0) / 8)
-      ny = Math.ceil((Math.min(h, bottom * 64 + 32) - y0) / 8)
-      nz = 1
+      left = Math.max(0, left * 64 - 32)
+      top = Math.max(0, top * 64 - 32)
+      right = Math.min(w, right * 64 + 32)
+      bottom = Math.min(h, bottom * 64 + 32)
+      change.area = union(change.area, [left, top, right, bottom])
+      if (!printing && light === next) {
+        x0 = left
+        y0 = top
+        nx = Math.ceil((right - left) / 8)
+        ny = Math.ceil((bottom - top) / 8)
+        nz = 1
+      }
     }
     if (light !== next) {
       light = next

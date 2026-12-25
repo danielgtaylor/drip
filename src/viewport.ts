@@ -69,6 +69,15 @@ export function exposed(previous: Vec | undefined, x: number, y: number, w: numb
   return areas
 }
 
+// Output pixels around a changed rectangle of cells, as in exposed(). The
+// pigment warp, the filters and the slopes reach less than 6 cells.
+export const halo = 6
+export function changed({ x, y, w, h, scale }: Crop, [left, top, right, bottom]: number[]) {
+  const x0 = Math.max(x, (left - halo) * scale), x1 = Math.min(x + w, (right + halo) * scale)
+  const y0 = Math.max(y, (top - halo) * scale), y1 = Math.min(y + h, (bottom + halo) * scale)
+  return x1 > x0 && y1 > y0 ? [[x1 - x0, y1 - y0, x0, y0]] : []
+}
+
 // A shadow reaches 32 cells. A few extra cells cover filtered normals
 // and pigment. Keep one further tile in reserve to amortize small pans.
 export function tileWindow(cols: number, rows: number, crop: Crop, pad = 40) {

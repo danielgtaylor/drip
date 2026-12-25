@@ -2,10 +2,12 @@ import { prepare, engine, floats } from '../kernel.ts'
 import { prepareEnvironment } from '../environment.ts'
 import orientation from './guide.wgsl?raw'
 import common from './common.wgsl?raw'
+import moved from './moved.wgsl?raw'
 import flow from './flow.wgsl?raw'
 import shade from './shade.wgsl?raw'
 import uploadShader from './upload.wgsl?raw'
 import proof from './proof.wgsl?raw'
+import gather from './gather.wgsl?raw'
 import dab from './dab.wgsl?raw'
 import smudgeShader from './smudge.wgsl?raw'
 import overlay from './wetness.wgsl?raw'
@@ -32,6 +34,11 @@ export function dispatch(pass, pipeline, group, x, y = 1, z = 1) {
   pass.setPipeline(pipeline)
   pass.setBindGroup(0, group)
   pass.dispatchWorkgroups(x, y, z)
+}
+export function indirect(pass, pipeline, group, buffer, offset) {
+  pass.setPipeline(pipeline)
+  pass.setBindGroup(0, group)
+  pass.dispatchWorkgroupsIndirect(buffer, offset)
 }
 export function textureData(id) {
   prepare(id)
@@ -162,9 +169,11 @@ export async function compile(d) {
     present,
   }
 }
+// The tile list in moved.wgsl
+export const listBytes = 32 + 342 * 16
 const guides = new WeakMap()
 export function guideProgram(d) {
-  if (!guides.has(d)) guides.set(d, pipelines(d, orientation, ['orientation']))
+  if (!guides.has(d)) guides.set(d, pipelines(d, orientation, ['orientation'], common + '\n' + moved))
   return guides.get(d)
 }
 const printers = new WeakMap()
@@ -172,9 +181,14 @@ export function proofProgram(d) {
   if (!printers.has(d))
     printers.set(
       d,
-      pipelines(d, shade + '\n' + proof, ['proof']).then(([p]) => p),
+      pipelines(d, shade + '\n' + proof, ['proof'], common + '\n' + moved).then(([p]) => p),
     )
   return printers.get(d)
+}
+const gathers = new WeakMap()
+export function gatherProgram(d) {
+  if (!gathers.has(d)) gathers.set(d, pipelines(d, gather, ['gather'], common + '\n' + moved))
+  return gathers.get(d)
 }
 let shared
 export function programs() {

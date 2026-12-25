@@ -1,8 +1,8 @@
-import { bind, dispatch, guideProgram, proofProgram } from './device.js'
+import { bind, dispatch, gatherProgram, guideProgram, indirect, listBytes, proofProgram } from './device.js'
 import { createPage } from './page.js'
 import { paperPixels } from '../materials.ts'
 import { preparePaper } from '../printPaper.ts'
-import { showCrop, exposed, tileWindow, visibleCrop } from '../viewport.ts'
+import { showCrop, changed, exposed, tileWindow, visibleCrop } from '../viewport.ts'
 import display from './detail.wgsl?raw'
 
 const compiled = new WeakMap()
@@ -20,6 +20,7 @@ export function compileDetail({ d, format }) {
       Promise.all([
         proofProgram(d),
         guideProgram(d),
+        gatherProgram(d),
         draw('paperLayer'),
         draw('paintLayer', {
           color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
@@ -39,9 +40,12 @@ function contains(a, b) {
 // water. Other sheets keep a bounded, read-only window of uploaded tiles.
 function layerCache(ps, layer, resources) {
   const { d } = ps
-  const { fine, guide, linear, brush, camera, code } = resources
-  const commands = [uniform(d), uniform(d)]
-  const [proof, [axes], , paint] = code
+  const { fine, guide, linear, camera, code } = resources
+  // Two strips exposed by a pan, one area of contacts or edits, and the crop.
+  const commands = Array.from({ length: 4 }, () => uniform(d))
+  const [proof, [axes], [gather], , paint] = code
+  const { STORAGE, UNIFORM, INDIRECT, COPY_DST } = GPUBufferUsage
+  const list = d.createBuffer({ size: listBytes, usage: STORAGE | UNIFORM | INDIRECT | COPY_DST })
   let copy, tiles, last, source, frame, image, show
   const view = uniform(d)
   function release() {
@@ -56,11 +60,12 @@ function layerCache(ps, layer, resources) {
         release()
         tiles = tileWindow(layer.cols, Math.ceil(layer.height / 64), crop, 104)
         copy = createPage(ps, layer, resources.paper, true, tiles.keys)
-      } else copy.upload(tiles.keys)
-      if (copy.dirty || copy.light !== light) {
         copy.present(light)
-        copy.light = light
+      } else {
+        const edits = copy.upload(tiles.keys)
+        if (edits || copy.light !== light) copy.present(light, edits)
       }
+      copy.light = light
     }
     const page = live ?? copy
     if (image?.width !== w || image.height !== h) {
@@ -69,36 +74,40 @@ function layerCache(ps, layer, resources) {
       show = bind(d, paint, { 0: view, 1: image })
       last = undefined
     }
-    // A stroke can grow or replace the oil and intercoat buffers. Resolve
-    // the bindings after upload, even if the display size didn't change.
-    const keep = source === page && frame === page.frame
-    const regions = exposed(keep ? last : undefined, x, y, w, h)
-    if (regions.length) {
+    // Redraw what the page changed since this view's last frame. Moving water
+    // is only known on the GPU, so list and draw its tiles there.
+    const { whole, area, first, last: end } = page.changes(source === page ? frame : undefined)
+    if (whole) last = undefined
+    const regions = exposed(last, x, y, w, h)
+    if (last && area) regions.push(...changed(crop, area))
+    const flowed = last && first
+    if (regions.length || flowed) {
+      // A stroke can grow or replace the oil and intercoat buffers. Resolve
+      // the bindings after upload, even if the display size didn't change.
       const buffers = page.printBindings()
-      const axisGroup = bind(d, axes, {
-        0: buffers[0],
-        1: page.state,
-        4: buffers[4],
-        5: page.traps,
-        6: guide,
-        7: brush,
-      })
-      const orient = enc.beginComputePass()
-      dispatch(orient, axes, axisGroup, Math.ceil((w / scale + 3) / 8), Math.ceil((h / scale + 3) / 8))
-      orient.end()
+      const directions = { 0: buffers[0], 1: page.state, 4: buffers[4], 5: page.traps, 6: guide, 15: list }
+      const surface = { ...buffers, 9: image, 12: fine, 13: guide, 15: list }
       const pass = enc.beginComputePass()
+      // Region uniforms are per layer. Queue writes precede submission
+      // of this entire frame, including other sheets with different pans.
+      function command(i, area, first = 0, end = 0) {
+        d.queue.writeBuffer(commands[i], 0, new Uint32Array([...area, scale, 1, first, end]))
+        return { 11: commands[i] }
+      }
       for (const [i, area] of regions.entries()) {
-        // Region uniforms are per layer. Queue writes precede submission
-        // of this entire frame, including other sheets with different pans.
-        const region = commands[i]
-        d.queue.writeBuffer(region, 0, new Uint32Array([...area, scale, 1]))
-        const group = bind(
-          d,
-          proof,
-          { ...buffers, 9: image, 11: region, 12: fine, 13: guide },
-          { 14: linear },
-        )
+        const region = command(i, area)
+        const cells = area.map((n) => Math.ceil((n / scale + 3) / 8))
+        dispatch(pass, axes, bind(d, axes, { ...directions, ...region }), cells[0], cells[1])
+        const group = bind(d, proof, { ...surface, ...region }, { 14: linear })
         dispatch(pass, proof, group, Math.ceil(area[0] / 8), Math.ceil(area[1] / 8))
+      }
+      if (flowed) {
+        const region = command(3, [w, h, x, y], first, end)
+        d.queue.writeBuffer(list, 0, new Uint32Array([10, 10, 0, 0, 10 * scale, 10 * scale, 0, 0]))
+        dispatch(pass, gather, bind(d, gather, { 0: buffers[0], 9: page.flowTiles, 10: list, ...region }),
+          Math.ceil(page.count / 64))
+        indirect(pass, axes, bind(d, axes, { ...directions, ...region }), list, 0)
+        indirect(pass, proof, bind(d, proof, { ...surface, ...region }, { 14: linear }), list, 16)
       }
       pass.end()
     }
@@ -112,7 +121,7 @@ function layerCache(ps, layer, resources) {
     release()
     image?.destroy()
     view.destroy()
-    for (const cmd of commands) cmd.destroy()
+    for (const b of [...commands, list]) b.destroy()
   }
   return { prepare, release, close }
 }
@@ -132,7 +141,7 @@ export function detailRenderer(ps, code, studio, ctx, surface) {
   const { d } = ps
   const { width, height } = studio.spec
   const { paper } = studio
-  const [, , base, paint] = code
+  const [, , , base, paint] = code
   function pixels(size, data, channels = 4) {
     const texture = d.createTexture({
       size: [size, size],
@@ -156,8 +165,7 @@ export function detailRenderer(ps, code, studio, ctx, surface) {
   )
   const tile = pixels(512, paperPixels(paper))
   const guide = storage(d, width, height)
-  const view = uniform(d),
-    brush = uniform(d)
+  const view = uniform(d)
   const sheet = bind(d, base, { 0: view, 2: tile, 3: fibre }, { 4: linear })
   const layers = new Map()
   function camera({ x, y, scale }, opacity) {
@@ -165,9 +173,8 @@ export function detailRenderer(ps, code, studio, ctx, surface) {
     new Float32Array(u.buffer)[3] = opacity
     return u
   }
-  const resources = { code, fine, guide, linear, paper, brush, camera }
+  const resources = { code, fine, guide, linear, paper, camera }
   function draw(crop, visible, live, bounds) {
-    const { x, y, w, h, scale } = crop
     const enc = d.createCommandEncoder()
     for (const [layer, cache] of layers) {
       if (visible.some((s) => s.layer === layer)) continue
@@ -175,16 +182,6 @@ export function detailRenderer(ps, code, studio, ctx, surface) {
       layers.delete(layer)
     }
     d.queue.writeBuffer(view, 0, camera(crop, 1))
-    d.queue.writeBuffer(
-      brush,
-      0,
-      new Uint32Array([
-        Math.max(0, Math.floor(x / scale) - 1),
-        Math.max(0, Math.floor(y / scale) - 1),
-        w / scale + 3,
-        h / scale + 3,
-      ]),
-    )
     const groups = visible.map(({ layer, opacity }) => {
       if (!layers.has(layer)) layers.set(layer, layerCache(ps, layer, resources))
       return layers
@@ -208,7 +205,7 @@ export function detailRenderer(ps, code, studio, ctx, surface) {
   }
   function close() {
     for (const cache of layers.values()) cache.close()
-    for (const b of [fine, fibre, tile, guide, view, brush]) b.destroy()
+    for (const b of [fine, fibre, tile, guide, view]) b.destroy()
   }
   return { draw, close, handoff: (layer) => layers.get(layer)?.release(), scale: surface.size / 256 }
 }

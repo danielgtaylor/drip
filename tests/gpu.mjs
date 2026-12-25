@@ -35,7 +35,7 @@ try {
     args: ['--enable-unsafe-webgpu'],
     ...(CHROME_PATH ? { executablePath: CHROME_PATH } : { channel: 'chrome' }),
   })
-  for (const name of ['flow-gpu', 'oil-gpu', 'replay-gpu', 'loss-gpu']) {
+  for (const name of ['flow-gpu', 'oil-gpu', 'zoom-gpu', 'replay-gpu', 'loss-gpu']) {
     const page = await browser.newPage()
     const errors = []
     page.on('pageerror', error => errors.push(error.message))

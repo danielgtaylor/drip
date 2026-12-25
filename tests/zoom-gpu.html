@@ -1,0 +1,160 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Zoomed view WebGPU regression</title>
+<p>Checking the zoomed view…</p>
+<script type="module">
+  // Open /tests/zoom-gpu.html with npm run dev in a WebGPU browser.
+  // The zoomed view redraws only what changed. After every frame it must
+  // match, pixel for pixel, a view that draws the same crop from scratch.
+  import { Studio } from '../src/studio.ts'
+  import { defaultBrush } from '../src/materials.ts'
+  import { preparePaper } from '../src/printPaper.ts'
+  import { tileWindow } from '../src/viewport.ts'
+  import { compileDetail, detailRenderer } from '../src/gpu/detail.js'
+  import { programs } from '../src/gpu/device.js'
+  import { controller } from '../src/gpu/index.js'
+  import { warmOil } from '../src/gpu/oil.js'
+  import { printer } from '../src/gpu/print.js'
+
+  const width = 960, height = 640, w = 896, h = 640
+  async function zoomed(ps, code, paper, scale) {
+    const { d } = ps
+    const studio = new Studio({ name: 'Zoom', width, height, paper, sample: false })
+    const live = studio.live = controller(studio, ps, () => {})
+    const surface = await preparePaper(paper, scale, () => true)
+    const crop = { x: 210 * scale, y: 130 * scale, w, h, scale }
+    function view() {
+      const texture = d.createTexture({
+        size: [w, h], format: ps.format, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      })
+      const scene = detailRenderer(ps, code, studio, { getCurrentTexture: () => texture }, surface)
+      return {
+        draw(visible = studio.sheets) {
+          const page = live.printPage(studio.current.layer)
+          scene.draw({ ...crop }, visible, page, tileWindow(Math.ceil(width / 64), Math.ceil(height / 64), crop))
+        },
+        async pixels() {
+          const target = d.createBuffer({ size: w * h * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+          const enc = d.createCommandEncoder()
+          enc.copyTextureToBuffer({ texture }, { buffer: target, bytesPerRow: w * 4 }, [w, h])
+          d.queue.submit([enc.finish()])
+          await target.mapAsync(GPUMapMode.READ)
+          const data = new Uint32Array(target.getMappedRange().slice(0))
+          target.destroy()
+          return data
+        },
+        close() { scene.close(); texture.destroy() },
+      }
+    }
+    const main = view(), fresh = view()
+    let last
+    async function check(name) {
+      studio.render()
+      main.draw()
+      const local = await main.pixels()
+      // A sheet that was hidden for a frame starts over.
+      fresh.draw([])
+      fresh.draw()
+      const full = await fresh.pixels()
+      const stale = local.reduce((n, v, i) => n + (v !== full[i]), 0)
+      if (stale) {
+        const i = local.findIndex((v, i) => v !== full[i])
+        throw Error(`${paper} ${scale}x ${name}: ${stale} stale pixels, first at ${i % w}, ${Math.floor(i / w)}`)
+      }
+      if (!studio.live) throw Error(`${name} fell back to the CPU`)
+      const moved = !last || full.some((v, i) => v !== last[i])
+      last = full
+      return moved
+    }
+    async function water(steps) {
+      for (let i = 0; i < steps; i++) {
+        while (!live.advance(Infinity)) {
+          if (!studio.wet) throw Error('The water dried')
+          await new Promise(resolve => setTimeout(resolve))
+        }
+      }
+    }
+    // Exports share the shaders of the zoomed view.
+    async function print() {
+      const job = await printer(studio, studio.sheets, 2, 64, await preparePaper(paper, 2, () => true))
+      const { data } = await job.render(studio.sheets[0], 2 * 290, 64)
+      job.close()
+      if (!data.some(v => v)) throw Error('Empty print')
+    }
+    return { studio, live, crop, check, water, print, close() { main.close(); fresh.close(); live.close() } }
+  }
+
+  // Wave across the crop, past its edges and over tile seams.
+  const path = i => ({ x: 150 + 62 * i, y: 290 + 130 * Math.sin(i * .9), pressure: .8 })
+  async function stroke(z, tool, brush, each) {
+    const name = `${tool} ${brush.medium ?? 'watercolor'}`
+    let seen = 0
+    await z.live.act({ kind: 'stroke', tool, brush: { ...defaultBrush, size: 44, color: '#a03a20', ...brush }, seed: 391 })
+    for (let i = 0; i <= 9; i++) {
+      await z.live.draw(path(i))
+      await each?.(i)
+      seen += await z.check(`${name} ${i}`)
+    }
+    await z.live.finish()
+    seen += await z.check(`${name} lift`)
+    if (!seen) throw Error(`${name} never showed`)
+  }
+
+  async function check() {
+    const ps = await programs()
+    if (!ps) throw Error('WebGPU unavailable')
+    await warmOil(ps)
+    const code = await compileDetail(ps)
+    for (const [paper, scale] of [['rough', 2], ['cold', 4]]) {
+      const z = await zoomed(ps, code, paper, scale)
+      const { studio, live, crop } = z
+      const pan = (dx, dy) => { crop.x += dx; crop.y += dy }
+      try {
+        await z.check('blank')
+        // Still water, then steps between the samples, level and tilted.
+        await stroke(z, 'paint', {})
+        for (const tool of ['wet', 'smudge', 'lift', 'erase']) await stroke(z, tool, { power: 90 })
+        await stroke(z, 'paint', { water: 100 }, i => z.water(i % 3))
+        await stroke(z, 'blow', { power: 90 }, () => z.water(1))
+        studio.tilt = { x: .3, y: .7 }
+        for (let i = 0; i < 12; i++) {
+          await z.water(1 + i % 3)
+          await z.check(`tilted ${i}`)
+        }
+        // Reading the paint back forgets which tiles the water moved.
+        await z.water(2)
+        await live.sync()
+        await z.check('sync')
+        await stroke(z, 'paint', { size: 60 }, async i => {
+          pan(i * 7 - 30, 21 - i * 5)
+          await z.water(1)
+        })
+        for (const size of [36, 150])
+          for (const tool of ['paint', 'smudge'])
+            await stroke(z, tool, { medium: 'oil', size, color: '#d9a21b' }, i => { if (i % 4 === 3) pan(-9, 5) })
+        await z.water(1)
+        await z.check('water over oil')
+        await z.print()
+        studio.light = { ...studio.light, x: -.4, y: .5 }
+        await z.check('light')
+        for (const move of ['undo', 'undo', 'redo', 'undo', 'undo', 'undo']) {
+          await live[move]()
+          await z.check(move)
+        }
+        // A second sheet, wet and then oily, over the first.
+        await live.act({ kind: 'dry' })
+        await z.check('dry')
+        await live.act({ kind: 'add' })
+        studio.sheets.at(-1).opacity = 70
+        await z.check('second sheet')
+        await stroke(z, 'paint', { color: '#2855b9' }, i => z.water(i % 2))
+        await stroke(z, 'paint', { medium: 'oil', size: 40 })
+      } finally { z.close() }
+    }
+  }
+  const status = document.querySelector('p')
+  check().then(() => status.textContent = 'Passed', error => {
+    status.textContent = 'Failed — ' + error.message
+    throw error
+  })
+</script>

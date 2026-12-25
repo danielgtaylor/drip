@@ -2,8 +2,6 @@
 // the painting. The stock shares its coordinates with the paper under it.
 // Export writes a linear strip. Zoom wraps the same samples around a
 // viewport-sized texture so overlapping pixels survive a pan.
-struct Region { size:vec2u, origin:vec2u, scale:u32, wrap:u32 }
-@group(0) @binding(11) var<uniform> strip:Region;
 @group(0) @binding(12) var stock:texture_2d<f32>;
 @group(0) @binding(13) var guide:texture_2d<f32>;
 @group(0) @binding(14) var linear:sampler;
@@ -38,8 +36,17 @@ fn edge(a:f32,offset:f32)->f32{
 
 @compute @workgroup_size(8,8)
 fn proof(@builtin(global_invocation_id) id:vec3u){
-  if(any(id.xy>=strip.size)){return;}
-  let xy=id.xy+strip.origin;
+  var spot=vec2i(id.xy+strip.origin);
+  if(strip.first!=0u){
+    let tile=tileAt(id.z);
+    let scale=i32(strip.scale);
+    let local=vec2i(id.xy)-margin*scale;
+    let near=abs(2*local+1-64*scale)<vec2i((64+2*halo)*scale);
+    if(!all(near)||handled(tile,local,64*scale)){return;}
+    spot=tile.xy*scale+local;
+  }
+  if(any(spot<vec2i(strip.origin))||any(spot>=vec2i(strip.origin+strip.size))){return;}
+  let xy=vec2u(spot);
   let point=(vec2f(xy)+.5)/f32(strip.scale)-.5;
   let hi=vec2i(cfg.size.xy)-1;
   let fine=textureLoad(stock,vec2i(xy%textureDimensions(stock)),0)*2.-1.;
@@ -147,6 +154,6 @@ fn proof(@builtin(global_invocation_id) id:vec3u){
     normal=mix(bevel,slope,.83-.62*polish*steep)+lip*rimLight*.38;
     normal-=(fine.yz*.078+strand*.36)*(.8+.45*oil.rough)*(1.-polish*(.39+.42*steep));
   }
-  let dest=select(id.xy,xy%textureDimensions(outputImage),strip.wrap!=0u);
+  let dest=select(xy-strip.origin,xy%textureDimensions(outputImage),strip.wrap!=0u);
   textureStore(outputImage,vec2i(dest),illuminate(pos,s,t,normal,film,ink));
 }

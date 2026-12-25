@@ -120,7 +120,7 @@ export async function syncFilm(page, track = false) {
   if (paths) {
     page.flowed = false
     page.uploaded.clear()
-    d.queue.writeBuffer(page.flowTiles, 0, new Uint32Array(count + 1))
+    page.clearFlow()
   }
   page.modified = new Set()
 }
