@@ -99,8 +99,8 @@ export function createPage(ps, l, id, printing = false, keys) {
     format: 'rgba8unorm',
     usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING,
   })
-  const mask = alloc('shadows', n * 4)
-  const shadow = bind(d, ps.trace, { 0: settings, 1: state, 4: tiles, 7: mask, 8: rays })
+  // Only oil casts shadows. A watercolor never needs the full mask.
+  let mask = alloc('no shadows', 4), shadow
   const blit = bind(d, ps.present, { 0: texture })
   const surface = document.createElement('canvas')
   surface.width = printing ? 1 : w
@@ -241,7 +241,7 @@ export function createPage(ps, l, id, printing = false, keys) {
   const head = new Uint32Array(data),
     floats = new Float32Array(data),
     bytes = new Uint8Array(data)
-  const staging = alloc('tile upload', data.byteLength, STORAGE | COPY_DST)
+  let staging
   const setup = init('sheet size', params(l), true)
   const under = new Float16Array(N * 12)
   const seen = new Map()
@@ -272,6 +272,11 @@ export function createPage(ps, l, id, printing = false, keys) {
       wetGroup = undefined
       return next
     }
+    if (oilSlots.size && !shadow) {
+      mask = alloc('shadows', n * 4)
+      shadow = bind(d, ps.trace, { 0: settings, 1: state, 4: tiles, 7: mask, 8: rays })
+      shading = undefined
+    }
     oils = grow(oils, 16)
     // Growth preserves all previous slots. Only the first retained wash
     // changes a lighting uniform. Keep a moving brush's redraw local.
@@ -298,6 +303,7 @@ export function createPage(ps, l, id, printing = false, keys) {
     // Even dry CPU pigments must round-trip through the packed GPU
     // representation on the next flow sync. Keep this across reloads.
     if (!printing) for (const key of ids) p.uploaded.add(key)
+    staging ??= alloc('tile upload', data.byteLength, STORAGE | COPY_DST)
     const group = bind(d, ps.upload, { 0: setup, 1: state, 2: damp, 4: tiles, 5: staging, 6: oils, 7: traps })
     let cursor
     function put(a) {

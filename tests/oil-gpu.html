@@ -138,6 +138,7 @@
         // Air only sets the wind until the water moves.
         if (tool !== 'blow' && after.every((v, i) => v === before[i])) throw Error(`${name} left no mark`)
       }
+      if (live.printPage(layer).printBindings()[7].size > 4) throw Error('A watercolor holds a shadow mask')
     } finally { live.close() }
   }
 
@@ -295,6 +296,9 @@
       await live.finish()
       document.body.append(studio.composite())
       await checkCoverage(studio)
+      // Oil allocates the shadow mask. It must also shade the bare paper.
+      const lit = await checkLighting(studio)
+      if (!lit.some(v => v > 0xffffff && !(v & 0xffffff))) throw Error('The oil casts no shadow')
     } finally {
       live.close()
     }

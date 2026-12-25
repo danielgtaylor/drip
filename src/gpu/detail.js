@@ -319,7 +319,7 @@ export function watchDetail(studio, ps, active, art, target) {
         if (tile?.stain || tile?.intercoat) hidden = true
       }
       const oils = count ? Math.min(keys.length, Math.max(8, 2 ** Math.ceil(Math.log2(count)))) : 0
-      bytes += 8e6 + ((keys.length + 1) * 33 + oils * (hidden ? 40 : 16)) * 4096
+      bytes += 8e6 + ((keys.length + 1) * (count ? 33 : 29) + oils * (hidden ? 40 : 16)) * 4096
     }
     if (bytes > (touch ? 150 : 256) * 1024 * 1024 || Math.max(w, h) > ps.d.limits.maxTextureDimension2D) {
       release()

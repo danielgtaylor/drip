@@ -64,7 +64,7 @@ export async function printer(studio, sheets, scale, rows, stock) {
       const oil = [...layer.tiles.values()].filter((t) => t.oil)
       const depth = oil.some((t) => t.stain || t.intercoat) ? 40 : 16
       const bytes =
-        (count + 1) * 4096 * 33 +
+        (count + 1) * 4096 * (oil.length ? 33 : 29) +
         layer.width * layer.height * 4 +
         Math.min(count, oil.length ? Math.max(8, 2 ** Math.ceil(Math.log2(oil.length))) : 0) * 4096 * depth +
         5 * 1024 * 1024

@@ -93,7 +93,10 @@ fn material(p:vec2i)->Finish{
     let finish=unpack2x16float(o.z);
     oil=Oil(vec4f(unpack2x16float(o.x),unpack2x16float(o.y)),finish.x,finish.y);
   }
-  return Finish(c,oil,stain,moisture[i],occlusion[i]);
+  // A sheet without oil binds a single value here.
+  var mask=0.0;
+  if(arrayLength(&occlusion)>1u){mask=occlusion[i];}
+  return Finish(c,oil,stain,moisture[i],mask);
 }
 
 fn slopeAt(p:vec2i,f:vec2f,n:i32)->vec2f{
