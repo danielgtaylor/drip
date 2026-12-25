@@ -8,7 +8,8 @@ const page = new URL('index.html', base).href
 const urls = new Map(config.manifest.map(([file, integrity]) =>
   [file === 'index.html' ? base : new URL(file, base).href, integrity]))
 
-async function prepare() {
+let preparing
+async function fill() {
   const cache = await caches.open(current)
   const saved = new Set((await cache.keys()).map(req => req.url))
   const missing = [...urls].filter(([url]) => !saved.has(url))
@@ -16,7 +17,13 @@ async function prepare() {
   // Atomic batch. A partial deployment must not replace the working version.
   // Revalidate with the server so unchanged files need no download. Integrity
   // covers the bytes either way. Never copy from another version's cache.
-  await cache.addAll(missing.map(([url, integrity]) => new Request(url, { cache: 'no-cache', integrity })))
+  // Browsers refuse to open a page from a redirected copy, so don't save one.
+  await cache.addAll(missing.map(([url, integrity]) =>
+    new Request(url, { cache: 'no-cache', redirect: 'error', integrity })))
+}
+// Windows can ask during a slow repair. Share it instead of starting another.
+function prepare() {
+  return preparing ??= fill().finally(() => { preparing = undefined })
 }
 async function retire() {
   const keys = await caches.keys()

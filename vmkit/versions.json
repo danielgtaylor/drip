@@ -7,9 +7,9 @@
   "tools/check.mjs": "a33a2c374056ba176319d84dd25d21f2a34c0859ad235f14b0a0d9d161bdc9ca",
   "tools/offline.mjs": "db7f305593c63066c0bbe3186263a2976e67f834849feb891a0d03be0c0b137b",
   "tools/standalone.mjs": "7c9ecc75dd5df3d32b9a626aa1525d943f450c8fb74ebcb59a29deb57649fd22",
-  "tools/worker.js": "1f204eb2e3dd221503da4018ec19723105b029806e4b1a88c2c37d3ac05df942",
+  "tools/worker.js": "404a92efe97e5023e7414fbf872cffb34d123e8ac1c14e52a00199b7a11ecf59",
   "web/controls.ts": "7ad8c216e85da8e41021457f9c68513cb7c790ed2adece3ccc21a5a1946203d6",
   "web/files.ts": "e66eec262558d1e949c3406e7e9c93e34c247ed8ad0c5a02f19e1a0c196a5c03",
-  "web/offline.ts": "d12e53bc41dfefe29a521e9dd76791d24faf7da44603d5b28fad578fafaf7c84",
+  "web/offline.ts": "1af4c521162a8a01128f08c691c259f03a1fd9df80f4d553022c3fd1f86cfcb1",
   "web/slider.ts": "9d481471a461aeac04df709a584ef84ee22f23d844d25a1c2c4f1b71ce6ec418"
 }

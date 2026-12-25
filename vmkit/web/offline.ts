@@ -90,18 +90,21 @@ export function watchOffline(url: string, report: (state: OfflineState) => void)
     const ready = await navigator.serviceWorker.ready
     if (stopped || attempt !== latest) return
     if (!ready.active || ready.scope !== registration.scope) return finish(false)
+    // This window's install failed, but another window has finished one.
+    if (!registration.active) return begin()
     ask()
   }
   function begin() {
     const attempt = ++latest
     start(attempt).catch(() => { if (attempt === latest) finish(false) })
   }
-  // The connection can drop during the first install or a repair. The browser
-  // forgets a worker that never finished installing, so register that one again.
+  // The connection can drop during the first install or a repair, and a browser
+  // can stop a worker before it answers. It forgets a worker that never finished
+  // installing, so register that one again.
   function retry() {
-    if (state !== 'unavailable' || document.visibilityState !== 'visible') return
+    if (state === 'ready' || document.visibilityState !== 'visible') return
     if (registration?.active) ask()
-    else begin()
+    else if (state === 'unavailable') begin()
   }
   begin()
   window.addEventListener('online', retry)
