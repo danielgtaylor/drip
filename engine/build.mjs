@@ -2,19 +2,21 @@
 // Recompile after changing the freestanding SIMD kernel with npm run kernel.
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, realpathSync, writeFileSync, globSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync, globSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 // Saved paintings replay through this exact binary, and its output depends
 // on the compiler: Homebrew clang 22 changes how oil drags. Apple clang 21
 // with rust-lld (LLD 23) rebuilds the shipped kernel byte for byte. After an
-// intentional rebuild, run the tests, then update the toolchain and hash here
-// (tests/kernel-pin.test.ts reads them).
+// intentional rebuild, run the tests, then update the toolchain and hashes here
+// (tests/kernel-pin.test.ts reads them). The source hash covers the C files
+// that produced the binary, so an edit without a rebuild fails the tests.
 export const pinned = {
   compiler: /^Apple clang version 21\./,
   linker: /^LLD 23\..*rust-lang/,
   wasm: 'f54b6825e3333e57748879916a7ee1b3da7ce0368e3a5e5023ff1f552da953a5',
+  source: '7b6f413d63389eab69406f89f8bd8716a520da7a0b11f773356613f445809fac',
 }
 export const override = 'DRIP_ANY_TOOLCHAIN'
 
@@ -27,6 +29,15 @@ export function toolchainProblem(compiler, linker) {
 }
 
 export const wasmHash = (bytes) => createHash('sha256').update(bytes).digest('hex')
+// Exact bytes of every C source and header, by name. A new header counts too.
+export function sourceHash(dir = new URL('.', import.meta.url)) {
+  const hash = createHash('sha256')
+  for (const name of readdirSync(dir).filter((name) => /\.[ch]$/.test(name)).sort()) {
+    const bytes = readFileSync(new URL(name, dir))
+    hash.update(`${name}\0${bytes.length}\0`).update(bytes)
+  }
+  return hash.digest('hex')
+}
 export const embeddedWasm = (source) => Buffer.from(/'([A-Za-z0-9+/=]*)'/.exec(source)[1], 'base64')
 
 function version(tool, args) {
@@ -102,6 +113,9 @@ function build() {
       `The kernel differs from the pinned build: sha256 ${hash}, pinned ${pinned.wasm}.\n` +
         'Run npm test. If the change is intended, update pinned.wasm in engine/build.mjs.',
     )
+  const source = sourceHash()
+  if (source !== pinned.source)
+    console.log(`The C source has changed: sha256 ${source}. Update pinned.source in engine/build.mjs.`)
 }
 
 // Importing this module (as the tests do) never compiles.

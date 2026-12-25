@@ -100,7 +100,10 @@ export function createPage(ps, l, id, printing = false, keys) {
   context?.configure({ device: d, format: ps.format, alphaMode: 'premultiplied' })
   function mark(left, top, right, bottom) {
     // Includes smudges that pull wash outside the oil footprint.
-    shadeAll = true
+    p.dirty = true
+    touched = touched
+      ? [Math.min(touched[0], left), Math.min(touched[1], top), Math.max(touched[2], right), Math.max(touched[3], bottom)]
+      : [left, top, right, bottom]
     if (!p.modified) return
     for (let y = top & ~63; y < bottom; y += 64)
       for (let x = left & ~63; x < right; x += 64) p.modified.add(l.key(x, y))
@@ -173,7 +176,8 @@ export function createPage(ps, l, id, printing = false, keys) {
     light,
     reflect,
     shadeAll = false,
-    trace = true
+    trace = true,
+    touched // wash contacts since the last frame: left, top, right, bottom
   const oilSlots = new Map()
   let oils = alloc('oil finish', 16),
     buried = alloc('retained pigment', 24)
@@ -381,7 +385,18 @@ export function createPage(ps, l, id, printing = false, keys) {
   }
   function present(next, edits) {
     let x0 = 0, y0 = 0, nx = 8, ny = 8, nz = slots
-    if (edits?.length && !printing && light === next) {
+    // A wash contact on still water changes nothing beyond its own cells
+    // and the slopes beside them. Any other pending change needs a full pass.
+    const local = touched && !shadeAll && !trace && !printing && !edits?.length && light === next
+    if (touched && !local) shadeAll = true
+    if (local) {
+      const [left, top, right, bottom] = touched
+      x0 = Math.max(0, left - 8) & ~7
+      y0 = Math.max(0, top - 8) & ~7
+      nx = Math.ceil((Math.min(w, right + 8) - x0) / 8)
+      ny = Math.ceil((Math.min(h, bottom + 8) - y0) / 8)
+      nz = 1
+    } else if (edits?.length && !printing && light === next) {
       let left = l.cols, right = 0, top = Math.ceil(h / 64), bottom = 0
       for (const key of edits) {
         const x = key % l.cols, y = Math.floor(key / l.cols)
@@ -442,6 +457,7 @@ export function createPage(ps, l, id, printing = false, keys) {
     draw.end()
     display(enc)
     trace = shadeAll = p.dirty = false
+    touched = undefined
     if (settle) {
       clearTimeout(pause)
       if (frame) cancelAnimationFrame(frame)

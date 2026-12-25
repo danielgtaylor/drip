@@ -518,10 +518,10 @@ export class Studio {
   // A wash can have newer pigments on the device than in its CPU tiles.
   // Rebuild the completed work, keeping the undo/redo entries. A finger
   // still on the glass needs a real checkpoint in case it becomes a pinch.
-  async recoverWash(progress?: RestoreOptions['progress']) {
+  async recoverWash(progress?: RestoreOptions['progress'], accelerate?: RestoreOptions['accelerate']) {
     const active = this.stroke && this.log.at(-1)
     const log = active ? this.log.slice(0, -1) : this.log
-    const recovered = await restore({ ...this.project, log }, { progress })
+    const recovered = await restore({ ...this.project, log }, { progress, accelerate })
     for (const cp of [...this.history, ...this.future]) if (!cp.replay) this.release(cp)
     this.sheets = recovered.sheets
     this.mapped = undefined
@@ -608,10 +608,17 @@ export class Studio {
     if (this.paper !== restored.paper) this.setPaper(restored.paper)
     this.watch(this.history.at(-1))
   }
+  // Every layer is replaced when this ends. A returning GPU waits for it.
+  replaying = false
   private async replayEdit(redo: boolean, options?: RestoreOptions) {
-    const restored = await this.rebuildEdit(redo, options)
-    options?.signal?.throwIfAborted()
-    this.finishReplay(redo, restored)
+    this.replaying = true
+    try {
+      const restored = await this.rebuildEdit(redo, options)
+      options?.signal?.throwIfAborted()
+      this.finishReplay(redo, restored)
+    } finally {
+      this.replaying = false
+    }
   }
 
   private swap(cp: Checkpoint, film?: Film) {

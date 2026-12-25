@@ -4,7 +4,8 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { embeddedWasm, pinned, toolchainProblem, wasmHash } from '../engine/build.mjs'
+import { pathToFileURL } from 'node:url'
+import { embeddedWasm, pinned, sourceHash, toolchainProblem, wasmHash } from '../engine/build.mjs'
 
 const root = new URL('..', import.meta.url).pathname
 const embedded = embeddedWasm(readFileSync(root + 'src/kernel.generated.ts', 'utf8'))
@@ -16,6 +17,33 @@ const rustLld = 'LLD 23.1.5 (https://github.com/rust-lang/llvm-project.git 0a557
 // new hash in pinned.wasm in engine/build.mjs.
 test('the embedded kernel is the pinned build', () => {
   assert.equal(wasmHash(embedded), pinned.wasm)
+})
+
+test('the C source is the source of the pinned build', () => {
+  assert.equal(sourceHash(), pinned.source,
+    'engine/*.c or *.h changed. Run npm run kernel, then update pinned.source in engine/build.mjs.')
+})
+
+test('any edited, renamed or added C file changes the source hash', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'drip-source-'))
+  try {
+    const url = pathToFileURL(dir + '/')
+    const seen = new Set<string>()
+    const changed = (name: string, text: string) => {
+      writeFileSync(join(dir, name), text)
+      const hash = sourceHash(url)
+      assert.ok(!seen.has(hash), name)
+      seen.add(hash)
+    }
+    changed('paint.c', 'int a;')
+    changed('paint.c', 'int a; ')
+    changed('brush.h', '')
+    changed('brush.h', '// Edge')
+    writeFileSync(join(dir, 'build.mjs'), 'not C')
+    assert.ok(seen.has(sourceHash(url)))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('the kernel build accepts only the toolchain that reproduces the shipped binary', () => {

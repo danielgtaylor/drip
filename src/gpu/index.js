@@ -10,7 +10,9 @@ import { oilBrushes, warmOil } from './oil.js'
 // A single sheet owns the accelerator. While simulating, the CPU copy is
 // a checkpoint. A moving oil brush can also own a bounded set of tiles
 // until the next readback. All other oil edits use CPU contact.
-export function controller(studio, ps, refresh) {
+// Pass reconnect only while another device may still be tried. It is called
+// once the painting is whole on the CPU after a real device loss.
+export function controller(studio, ps, refresh, reconnect) {
   let page,
     detail,
     mirror = false,
@@ -39,9 +41,10 @@ export function controller(studio, ps, refresh) {
     }
   }
   const current = () => page?.layer === studio.current.layer
+  // The page marks itself dirty when a contact lands. A move too short to
+  // add a dab leaves the picture as it was.
   function invalidate(addsWater) {
     page.serial++
-    page.dirty = true
     if (addsWater) page.wet = true
     synced = false
   }
@@ -71,6 +74,8 @@ export function controller(studio, ps, refresh) {
     const needsReplay = !oilStroke && page && !mirror && (!synced || !!studio.activeStroke)
     drop()
     if (oilStroke) studio.restartOil()
+    // Input waits in the queue from here on, so no sample is lost.
+    let retry = !!reconnect && await wasLost(d, error)
     if (needsReplay) {
       // GPU memory is inaccessible after a device loss. The portable log
       // includes the pressure samples and every completed simulation tick.
@@ -79,10 +84,20 @@ export function controller(studio, ps, refresh) {
         if (recovering === percent || closed) return
         recovering = percent
         refresh()
-      })
+      }, retry ? async (...args) => {
+        try {
+          return await accelerate(...args)
+        } catch (e) {
+          // The next device failed too. Restore replays on the CPU instead.
+          retry = false
+          throw e
+        }
+      } : undefined)
     } else studio.releaseFilms()
+    if (closed) return needsReplay
     studio.live = undefined
     refresh()
+    if (retry) reconnect()
     return needsReplay
   }
   const lost = (e) => {
@@ -553,22 +568,51 @@ export function controller(studio, ps, refresh) {
   }
 }
 
+const pause = (ms, value) => new Promise(resolve => setTimeout(resolve, ms, value))
+// A failed readback can be reported just before the loss that caused it.
+// A validation or memory error leaves the device alive, so don't retry it.
+function wasLost(d, error) {
+  if (globalThis.GPUError && error instanceof GPUError) return false
+  return Promise.race([d.lost.then(() => true), pause(300, false)])
+}
+
 export function attach(studio, refresh) {
   let cancelled = false,
     warmup,
-    live
-  programs()
-    .then((ps) => {
-      if (!cancelled && ps && fits(ps, studio.current.layer)) {
-        live = controller(studio, ps, refresh)
-        studio.live = live
-        refresh()
-        // Compile print and viewport shaders after the first interactive
-        // frame. Neither opening a project nor starting a stroke waits.
-        warmup = setTimeout(() => compileDetail(ps).catch(() => {}), 350)
-      }
-    })
-    .catch((e) => console.warn('WebGPU unavailable. Using the CPU engine.', e))
+    live,
+    retries = 2
+  async function connect() {
+    const previous = live
+    const ps = await programs()
+    if (cancelled || !ps) return
+    let gone = false
+    ps.d.lost.then(() => { gone = true })
+    // A stroke continued on the CPU keeps its input until it lifts. Work
+    // queued on the old controller and a CPU Undo replay finish first too.
+    while (previous && !cancelled && (previous.blocked || studio.activeStroke || studio.replaying)) await pause(50)
+    if (cancelled) return
+    if (gone && previous) {
+      retry()
+      return
+    }
+    if (!fits(ps, studio.current.layer)) return
+    previous?.close()
+    live = controller(studio, ps, refresh, retries ? retry : undefined)
+    studio.live = live
+    refresh()
+    // Compile print and viewport shaders after the first interactive
+    // frame. Neither opening a project nor starting a stroke waits.
+    warmup = setTimeout(() => compileDetail(ps).catch(() => {}), 350)
+  }
+  const start = () =>
+    connect().catch((e) => console.warn('WebGPU unavailable. Using the CPU engine.', e))
+  // A device that keeps failing must not rebuild the painting forever.
+  function retry() {
+    if (cancelled || !retries) return
+    retries--
+    start()
+  }
+  start()
   return () => {
     cancelled = true
     clearTimeout(warmup)

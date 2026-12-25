@@ -95,6 +95,9 @@ export async function accelerate(studio, project, { extra, entries }, { progress
       for (let i = 0; i < n; i += 8) {
         const count = Math.min(8, n - i)
         if (!p.wet) {
+          // Dry steps change no paint, but the live clock counted them.
+          // The next wash depends on the tick it starts from.
+          p.tick += n - i
           done += n - i
           break
         }

@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:gpu": "node tests/gpu.mjs",
     "mac": "sh mac/build.sh",
     "ipad": "npm run build && vite preview --host 0.0.0.0 --port 4175",
     "kernel": "node engine/build.mjs",

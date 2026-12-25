@@ -57,6 +57,71 @@
     const full = await pixels()
     const i = local.findIndex((v, i) => v !== full[i])
     if (i >= 0) throw Error(`Stale pixel at ${i % layer.width}, ${Math.floor(i / layer.width)}`)
+    return full
+  }
+
+  // Count the 8 px lighting groups dispatched while fn runs.
+  function lightingGroups(ps, fn) {
+    const proto = GPUComputePassEncoder.prototype
+    const { setPipeline, dispatchWorkgroups } = proto
+    let lighting = false, groups = 0
+    proto.setPipeline = function (p) {
+      lighting = p === ps.shade
+      return setPipeline.call(this, p)
+    }
+    proto.dispatchWorkgroups = function (x, y = 1, z = 1) {
+      if (lighting) groups += x * y * z
+      return dispatchWorkgroups.call(this, x, y, z)
+    }
+    try { fn() } finally { Object.assign(proto, { setPipeline, dispatchWorkgroups }) }
+    return groups
+  }
+
+  // With the water paused, each contact relights only its own surroundings
+  // and must still match a full pass, across tile seams and sheet edges.
+  async function washTools(ps) {
+    const studio = new Studio({ name: 'Tools', width: 576, height: 440, paper: 'cold', sample: false })
+    const { layer } = studio.current
+    layer.importWash(new Uint8ClampedArray(layer.width * layer.height * 4).fill(148))
+    const live = studio.live = controller(studio, ps, () => {})
+    const all = layer.cols * Math.ceil(layer.height / 64) * 64
+    try {
+      for (const [tool, shape] of [
+        ['paint', 'round'], ['paint', 'fan'], ['paint', 'rigger'], ['wet', 'round'], ['smudge', 'round'],
+        ['dry', 'round'], ['lift', 'round'], ['erase', 'round'], ['blow', 'round'],
+      ]) {
+        const name = `${tool} ${shape}`
+        const brush = { ...defaultBrush, shape, size: shape === 'rigger' ? 7 : 58, power: 90, color: '#ff5600' }
+        await live.act({ kind: 'stroke', tool, brush, seed: 391 })
+        studio.render()
+        const before = await checkLighting(studio)
+        studio.render()
+        let total = 0
+        for (let i = 0; i <= 10; i++) {
+          await live.draw({ x: 4 + i * 57, y: 230 + 205 * Math.sin(i * .8), pressure: .8 })
+          const groups = lightingGroups(ps, () => studio.render())
+          if (groups > all / 2) throw Error(`${name} relit ${groups} of ${all} blocks`)
+          total += groups
+          await checkLighting(studio)
+          studio.render()
+        }
+        if (!total) throw Error(`${name} never relit the sheet`)
+        if (tool === 'wet') {
+          // Moving water can change any tile, so that frame stays complete.
+          if (!live.advance(Infinity)) throw Error('The water did not move')
+          await live.draw({ x: 288, y: 220, pressure: .8 })
+          const groups = lightingGroups(ps, () => studio.render())
+          if (groups !== all) throw Error(`A water step relit ${groups} of ${all} blocks`)
+          await checkLighting(studio)
+        }
+        await live.finish()
+        studio.render()
+        const after = await checkLighting(studio)
+        if (!studio.log.at(-1).gpu) throw Error(`${name} did not run on GPU`)
+        // Air only sets the wind until the water moves.
+        if (tool !== 'blow' && after.every((v, i) => v === before[i])) throw Error(`${name} left no mark`)
+      }
+    } finally { live.close() }
   }
 
   async function mixed(ps, wet) {
@@ -130,6 +195,7 @@
     }
     await mixed(ps, false)
     await mixed(ps, true)
+    await washTools(ps)
   }
   const status = document.querySelector('p')
   check().then(() => status.textContent = 'Passed', error => {

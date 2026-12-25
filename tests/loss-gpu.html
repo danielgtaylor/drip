@@ -1,0 +1,187 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebGPU device loss</title>
+<p>Losing the graphics device…</p>
+<script type="module">
+  // Open /tests/loss-gpu.html with npm run dev in a WebGPU browser.
+  import { programs } from '../src/gpu/device.js'
+  import { attach } from '../src/gpu/index.js'
+  import { read } from '../src/gpu/film.js'
+  import { Studio } from '../src/studio.ts'
+  import { defaultBrush } from '../src/materials.ts'
+  import { BOUND, M, N, STRIDE, W } from '../src/paint.ts'
+
+  function check(value, message) {
+    if (!value) throw Error(message)
+  }
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+  async function until(ready, message) {
+    const start = performance.now()
+    while (!ready()) {
+      check(performance.now() - start < 30_000, message)
+      await pause(10)
+    }
+  }
+  const command = seed => ({ kind: 'stroke', tool: 'paint', seed, brush: { ...defaultBrush, size: 52 } })
+  const point = i => ({ x: 40 + i * 24, y: 110 + 40 * Math.sin(i), pressure: .8 })
+  const samples = entry => entry.events.filter(e => e.length === 4).length
+
+  async function open() {
+    const studio = new Studio({ name: 'Loss', width: 320, height: 256, paper: 'cold', sample: false })
+    const detach = attach(studio, () => {})
+    await until(() => studio.live, 'WebGPU unavailable')
+    return { studio, detach }
+  }
+  async function stroke(studio, seed) {
+    await studio.input.act(command(seed))
+    for (let i = 0; i < 9; i++) await studio.input.draw(point(i))
+    await studio.input.finish()
+  }
+  async function flow(studio, steps) {
+    for (let i = 0; i < steps; i++) await until(() => studio.live.advance(Infinity), 'The clock stalled')
+  }
+  async function destroy() {
+    const { d } = await programs()
+    d.destroy()
+    return d
+  }
+  // Long enough for a reconnect to have happened, if one was coming. It
+  // would use this same shared device.
+  async function settle() {
+    await programs()
+    await pause(500)
+  }
+
+  // Read the wash without syncing it, so the CPU has only the event log.
+  async function film(studio) {
+    const { state, damp, ps } = studio.live.printPage(studio.current.layer)
+    const [cells, moisture] = await read(ps.d, ps.d.createCommandEncoder(), [state, damp])
+    return { cells: new Float32Array(cells), moisture: new Float32Array(moisture) }
+  }
+  function compare({ cells, moisture }, layer) {
+    let painted = 0, wrong = 0
+    for (let k = 0; k < layer.cols * Math.ceil(layer.height / 64); k++) {
+      const tile = layer.tiles.get(k)
+      for (let q = 0; q < N; q++) {
+        const i = (k + 1) * N + q, at = i * 6, j = q * STRIDE
+        if (cells[at + 1] > 0) painted++
+        const differs = (a, b = 0) => !(Math.abs(a - b) < 1e-3)
+        if (differs(cells[at], tile?.data[j + W]) || differs(cells[at + 1], tile?.data[j + M]) ||
+            differs(cells[at + 4], tile?.data[j + BOUND]) || differs(moisture[i], tile?.damp?.[q])) wrong++
+      }
+    }
+    check(painted, 'Empty wash')
+    check(!wrong, `${wrong} pixels changed after the device loss`)
+  }
+
+  async function recovery() {
+    const { studio, detach } = await open()
+    try {
+      await stroke(studio, 81)
+      await flow(studio, 11)
+      const before = await film(studio)
+      const log = JSON.stringify(studio.log)
+      const first = studio.live
+      const lost = await destroy()
+      await until(() => studio.live && studio.live !== first, 'The GPU did not come back')
+      check((await programs()).d !== lost, 'Reused a lost device')
+      check(JSON.stringify(studio.log) === log, 'Recovery changed the recording')
+      compare(before, studio.current.layer)
+      // The old controller must stay inert, even if a caller still holds it.
+      await first.act(command(5))
+      check(JSON.stringify(studio.log) === log, 'A stale controller took input')
+
+      // Lose the second device in the middle of a stroke.
+      const second = studio.live
+      await second.act(command(82))
+      check(studio.log.at(-1).gpu && second.printPage(studio.current.layer), 'Painting did not return to the GPU')
+      for (let i = 0; i < 4; i++) await studio.input.draw(point(i))
+      await destroy()
+      for (let i = 4; i < 7; i++) studio.input.draw(point(i))
+      await until(() => !studio.live, 'No CPU fallback')
+      check(studio.activeStroke, 'Lost the stroke in progress')
+      await settle()
+      check(!studio.live && studio.activeStroke, 'The GPU took over an active CPU stroke')
+      for (let i = 7; i < 9; i++) studio.input.draw(point(i))
+      check(samples(studio.log.at(-1)) === 9, 'Lost pen samples')
+      studio.input.finish()
+      await until(() => studio.live, 'The GPU did not come back after the stroke')
+      check(studio.live !== second && studio.count === 2, 'Wrong state after the second loss')
+      check(studio.history.length === 2, 'Lost an undo step')
+
+      // The third loss is over the limit. Painting goes on without a GPU.
+      await stroke(studio, 83)
+      await destroy()
+      await until(() => !studio.live, 'No CPU fallback after the last retry')
+      await settle()
+      check(!studio.live, 'Reconnected more than twice')
+      await stroke(studio, 84)
+      check(studio.count === 4 && !studio.log.at(-1).gpu, 'CPU painting failed')
+    } finally { detach() }
+  }
+
+  async function cancelledTouch() {
+    const { studio, detach } = await open()
+    try {
+      await stroke(studio, 91)
+      const log = JSON.stringify(studio.log)
+      const before = await film(studio)
+      const { live } = studio
+      await live.act(command(92), true)
+      for (let i = 0; i < 4; i++) await live.draw(point(i))
+      await destroy()
+      studio.input.cancelTouch()
+      await until(() => studio.live && studio.live !== live, 'The GPU did not come back')
+      check(!studio.activeStroke && JSON.stringify(studio.log) === log, 'The cancelled touch left a mark')
+      compare(before, studio.current.layer)
+    } finally { detach() }
+  }
+
+  // Closing the painting ends any recovery, whether it is replaying the
+  // wash or waiting for a stroke to lift.
+  async function closed(waiting) {
+    const { studio, detach } = await open()
+    try {
+      await stroke(studio, 95)
+      if (waiting) {
+        await studio.input.act(command(96))
+        await studio.input.draw(point(1))
+      }
+      const lost = await destroy()
+      await lost.lost
+      await pause(0)
+      if (waiting) await until(() => !studio.live, 'No CPU fallback')
+    } finally { detach() }
+    if (waiting) studio.finish()
+    await settle()
+    check(!studio.live, 'A closed painting reconnected')
+    check(studio.count === (waiting ? 2 : 1), 'Closing changed the recording')
+  }
+
+  async function invalid() {
+    const { studio, detach } = await open()
+    try {
+      await stroke(studio, 97)
+      const { d } = await programs()
+      d.createBuffer({ size: 16, usage: 0 })
+      await until(() => !studio.live, 'No CPU fallback after a validation error')
+      await settle()
+      check(!studio.live, 'Reconnected after a validation error')
+      check(studio.count === 1 && studio.current.layer.tiles.size, 'Lost the painting')
+    } finally { detach() }
+  }
+
+  async function run() {
+    check(await programs(), 'WebGPU unavailable')
+    await recovery()
+    await cancelledTouch()
+    await closed(false)
+    await closed(true)
+    await invalid()
+  }
+  const status = document.querySelector('p')
+  run().then(() => status.textContent = 'Passed', error => {
+    status.textContent = 'Failed — ' + error.message
+    throw error
+  })
+</script>

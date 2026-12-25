@@ -1,0 +1,99 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Live and replayed WebGPU washes</title>
+<p>Comparing live painting with its replay…</p>
+<script type="module">
+  // Open /tests/replay-gpu.html with npm run dev, or use npm run test:gpu.
+  import { programs } from '../src/gpu/device.js'
+  import { controller } from '../src/gpu/index.js'
+  import { accelerate } from '../src/gpu/replay.js'
+  import { Studio, restore } from '../src/studio.ts'
+  import { defaultBrush, defaultWater } from '../src/materials.ts'
+
+  function check(value, message) {
+    if (!value) throw Error(message)
+  }
+  // A tile that was never allocated is the same as a blank one.
+  function compare(a, b) {
+    check(a.phase === b.phase, `Different clock phase: live ${a.phase}, replay ${b.phase}`)
+    check(JSON.stringify(a.runs) === JSON.stringify(b.runs), 'Different drips')
+    let cells = 0
+    for (const key of new Set([...a.tiles.keys(), ...b.tiles.keys()]))
+      for (const field of ['data', 'damp', 'traps']) {
+        const left = a.tiles.get(key)?.[field], right = b.tiles.get(key)?.[field]
+        for (let i = 0; i < (left ?? right)?.length; i++)
+          if ((left?.[i] ?? 0) !== (right?.[i] ?? 0)) cells++
+      }
+    check(!cells, `${cells} values differ between live and replay`)
+  }
+
+  async function session(ps, seed, tilts) {
+    const studio = new Studio({ name: 'Replay', width: 320, height: 256, paper: 'cold', sample: false })
+    const live = studio.live = controller(studio, ps, () => {})
+    try {
+      studio.water = { ...defaultWater, drying: 100 }
+      // An earlier readback can report a dry sheet while this waits. The
+      // dry steps below keep the clock running, as if it had not landed.
+      async function step(dry = false) {
+        const start = performance.now()
+        const page = live.printPage(studio.current.layer)
+        for (;;) {
+          if (dry) page.wet = true
+          if (live.advance(Infinity)) return true
+          if (!page.wet) return false
+          check(studio.live && performance.now() - start < 5000, 'The live clock stalled')
+          await new Promise(resolve => setTimeout(resolve, 0))
+        }
+      }
+      async function stroke(i) {
+        await live.act({ kind: 'stroke', tool: 'paint', seed: seed + i, brush: { ...defaultBrush, size: 58 } })
+        for (let j = 0; j <= 6; j++)
+          await live.draw({ x: 50 + j * 31, y: 60 + i * 32 + 19 * Math.sin(j), pressure: .8 }, performance.now())
+        await live.finish()
+      }
+      for (const [i, tilt] of tilts.entries()) {
+        studio.tilt = tilt
+        await stroke(i)
+        for (let n = 0; n < 21; n++) check(await step(), 'The wash dried too soon')
+        if (i === tilts.length - 1) break
+        // Let the sheet dry out, then add the steps a slower device can
+        // queue before its wetness readback lands. Three beyond a multiple
+        // of eight leaves replay a remainder that shifts the flow phase.
+        const page = live.printPage(studio.current.layer)
+        for (let n = 0; page.wet; n++) {
+          check(n < 2000, 'The wash never dried')
+          await step()
+          await page.checkWet()
+        }
+        const flow = studio.log.at(-1).events.at(-1)
+        for (let n = 0; n < 16 || flow[0] % 8 !== 3; n++) await step(true)
+        await page.checkWet()
+        check(!page.wet, 'The dry interval is still wet')
+      }
+      check(studio.log.every(e => e.gpu), 'A stroke did not run on the GPU')
+      const project = JSON.parse(JSON.stringify(studio.project))
+      await live.sync()
+      check(studio.live, 'Unexpected CPU fallback')
+      let accelerated = false
+      const replayed = await restore(project, {
+        accelerate: async (...args) => (accelerated = await accelerate(...args)),
+      })
+      check(accelerated, 'GPU replay unavailable')
+      compare(studio.current.layer, replayed.current.layer)
+    } finally { live.close() }
+  }
+
+  async function run() {
+    const ps = await programs()
+    check(ps, 'WebGPU unavailable')
+    const level = { x: 0, y: 0 }, down = { x: 0, y: .3 }, diagonal = { x: .24, y: .64 }
+    await session(ps, 410, [level, level])
+    await session(ps, 733, [down, diagonal])
+    await session(ps, 958, [diagonal, level, diagonal])
+  }
+  const status = document.querySelector('p')
+  run().then(() => status.textContent = 'Passed', error => {
+    status.textContent = 'Failed — ' + error.message
+    throw error
+  })
+</script>
