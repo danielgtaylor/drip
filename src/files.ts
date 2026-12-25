@@ -1,8 +1,8 @@
 import { dataURL, saveFile, shareFile } from '../vmkit/web/files.ts'
-import { cache, discardCache, resume } from './cache.ts'
+import { cache, cachePassing, discardCache, resume } from './cache.ts'
 import { canvas, rebuild, loadSample, starter, Studio, validate } from './studio.ts'
 import type { Project } from './studio.ts'
-import { bounded, serializeProject, type RestoreOptions } from './recovery.ts'
+import { bounded, serializeProject, type RestoreOptions, type SavedStates } from './recovery.ts'
 import { library, type Card, type Painting } from './library.ts'
 
 const tabKey = 'drip.open'
@@ -46,8 +46,20 @@ function remember(id?: number) {
   } catch {} // The last saved painting still opens without sessionStorage.
 }
 
+const savedStates = (card: () => Card | undefined): SavedStates => ({
+  async nearest(project, keepUndo) {
+    const id = card()?.id
+    return id ? resume(project, id, undefined, keepUndo) : undefined
+  },
+  async save(studio, project, clock) {
+    const id = card()?.id
+    if (id && !lowSpace && !halted) await cachePassing(studio, project, id, clock)
+  },
+})
+
 export function activate(studio: Studio) {
   active = studio
+  studio.states = savedStates(() => currentCard(studio))
   remember(currentCard(studio)?.id)
 }
 
@@ -64,6 +76,10 @@ function snapshot(studio: Studio, log: string) {
     const doc = documentFor(studio)
     if (lowSpace || halted || !doc.card || doc.cached === log || doc.durable !== log) return
     if (await cache(studio, log, doc.card.id)) doc.cached = log
+  }).catch(async error => {
+    // The earlier states are the first thing to give up for space.
+    const id = currentCard(studio)?.id
+    if (id && error?.name === 'QuotaExceededError') await discardCache(id)
   }).catch(() => {})
 }
 export function flushing() {
@@ -142,6 +158,7 @@ export async function openLocal(saved?: Painting, options: RestoreOptions = {}) 
   if (project.spec.sample) await loadSample()
   options.signal?.throwIfAborted()
   const cached = await resume(project, card.id, options.signal).catch(() => undefined)
+  options = { ...options, states: savedStates(() => card) }
   options.signal?.throwIfAborted()
   const studio = cached
     ? await rebuild(cached.studio, project, cached.tail, options)

@@ -19,7 +19,7 @@ import {
 } from './materials.ts'
 import type { Brush, Light, PaintTool, Paper, Point, Residue, Vec, Water } from './materials.ts'
 import { invalidate, paintChanges } from './render.ts'
-import { bounded, type RestoreOptions, type HistoryTail } from './recovery.ts'
+import { bounded, type RestoreOptions, type HistoryTail, type SavedStates } from './recovery.ts'
 
 export const starter: Spec = { name: 'Alpine Lake', width: 1800, height: 1200, paper: 'cold', sample: true }
 export type Spec = { name: string; width: number; height: number; paper: Paper; sample: boolean }
@@ -139,7 +139,7 @@ export async function loadSample(patience = 8000) {
 }
 
 const HISTORY_BYTES = 88 * 1024 * 1024
-const HISTORY_LIMIT = 48
+export const HISTORY_LIMIT = 48
 export class Studio {
   spec: Spec
   paper: Paper
@@ -168,6 +168,7 @@ export class Studio {
   history: Checkpoint[] = []
   future: Checkpoint[] = []
   live?: Live
+  states?: SavedStates
   requestDetail?: () => void
   get input(): Live | Studio {
     return this.live ?? this
@@ -521,7 +522,7 @@ export class Studio {
   async recoverWash(progress?: RestoreOptions['progress'], accelerate?: RestoreOptions['accelerate']) {
     const active = this.stroke && this.log.at(-1)
     const log = active ? this.log.slice(0, -1) : this.log
-    const recovered = await restore({ ...this.project, log }, { progress, accelerate })
+    const recovered = await restore({ ...this.project, log }, { progress, accelerate, states: this.states })
     for (const cp of [...this.history, ...this.future]) if (!cp.replay) this.release(cp)
     this.sheets = recovered.sheets
     this.mapped = undefined
@@ -576,7 +577,7 @@ export class Studio {
     const project = { ...this.project, selection: cp.selection, log, oilLoad: cp.oilLoad, rinsed: cp.rinsed || undefined }
     // Bound the extra work on the first Undo, especially for GPU readbacks.
     const keepUndo = redo ? 0 : Math.min(5, this.history.length - 1)
-    return restore(project, { ...options, keepUndo })
+    return restore(project, { ...options, keepUndo, states: this.states })
   }
   finishReplay(redo: boolean, restored: Studio) {
     this.resolveFlow()
@@ -912,6 +913,24 @@ export function replayWork(entries: Entry[], extra: Flow[] = []) {
   return total
 }
 
+// Water steps between saved states. They get sparse further back, so the
+// wait for an Undo depends on its distance and not on the whole painting.
+export const stateGap = (age: number) => Math.max(500, age / 4)
+
+// The edits after which a long rebuild saves its state for the next Undo.
+function waypoints({ extra, entries }: HistoryTail, total: number, first: number) {
+  const stops = new Map<number, number>()
+  let done = replayWork([], extra), last = 0
+  for (const [i, entry] of entries.entries()) {
+    done += replayWork([entry])
+    const left = entries.length - i - 1
+    if (!left || left > HISTORY_LIMIT + 5 || done - last < stateGap(total - done)) continue
+    stops.set(done, first + i + 1)
+    last = done
+  }
+  return stops
+}
+
 // Frame-sized batches keep long wet passages interruptible on the tablet.
 // The event stream contains the exact number of physics steps, not wall time.
 function* flowEvents(studio: Studio, e: Flow, rebuilding: boolean) {
@@ -1104,34 +1123,42 @@ export function validate(project: Project) {
 export async function restore(project: Project, options: RestoreOptions = {}): Promise<Studio> {
   validate(project)
   if (project.spec.sample) await loadSample()
-  options.signal?.throwIfAborted()
-  return rebuild(new Studio(project.spec), project, { extra: [], entries: project.log }, options)
+  const { signal, states, keepUndo = 0 } = options
+  const near = await states?.nearest(project, keepUndo).catch(() => undefined)
+  signal?.throwIfAborted()
+  return near
+    ? rebuild(near.studio, project, near.tail, options)
+    : rebuild(new Studio(project.spec), project, { extra: [], entries: project.log }, options)
 }
 
 export async function rebuild(studio: Studio, project: Project, tail: HistoryTail, options: RestoreOptions) {
   const { extra, entries } = tail
-  const { signal, progress, accelerate } = options
+  const { signal, progress, accelerate, keepUndo, states } = options
   const total = replayWork(entries, extra)
+  const first = project.log.length - entries.length
+  const stops = states && waypoints(tail, total, first)
   if (accelerate) {
     try {
-      if (await accelerate(studio, project, tail, options, total)) return complete(studio, project)
+      if (await accelerate(studio, project, tail, { ...options, stops }, total)) return complete(studio, project)
     } catch (error) {
       signal?.throwIfAborted()
       console.warn('Could not restore on the GPU, replaying on the CPU.', error)
-      return restore(project, { signal, progress, keepUndo: options.keepUndo })
+      return restore(project, { signal, progress, keepUndo, states })
     }
   }
   let done = 0
   let t = performance.now()
   function* steps() {
     for (const e of extra) yield* flowEvents(studio, e, true)
-    yield* playback(studio, entries, true, options.keepUndo)
+    yield* playback(studio, entries, true, keepUndo)
   }
   // A MessageChannel yields to input without the nested timeout penalty.
   const tasks = new MessageChannel()
   try {
     for (const n of steps()) {
       done += n
+      const edits = stops?.get(done)
+      if (edits) await states!.save(studio, { ...project, log: project.log.slice(0, edits) }).catch(() => {})
       if (performance.now() - t < 16) continue
       progress?.(done / total)
       await new Promise<void>((resolve) => {

@@ -10,6 +10,8 @@
   import { Studio } from '../src/studio.ts'
   import { defaultBrush } from '../src/materials.ts'
   import { BOUND, M, N, STRIDE, W } from '../src/paint.ts'
+  import { cache, resume } from '../src/cache.ts'
+  import { serializeProject } from '../src/recovery.ts'
 
   function check(value, message) {
     if (!value) throw Error(message)
@@ -79,6 +81,13 @@
     try {
       await stroke(studio, 81)
       await flow(studio, 11)
+      // Recovery needs only the paint since the last saved tiles.
+      await studio.live.sync()
+      check(await cache(studio, serializeProject(studio.project), 1), 'The tiles were not saved')
+      let used
+      const nearest = async project => (used = await resume(project, 1))
+      studio.states = { nearest, save: async () => {} }
+      await flow(studio, 7)
       const before = await film(studio)
       const log = JSON.stringify(studio.log)
       const first = studio.live
@@ -86,6 +95,7 @@
       await until(() => studio.live && studio.live !== first, 'The GPU did not come back')
       check((await programs()).d !== lost, 'Reused a lost device')
       check(JSON.stringify(studio.log) === log, 'Recovery changed the recording')
+      check(used && !used.tail.entries.length, 'Recovery repeated the whole painting')
       compare(before, studio.current.layer)
       // The old controller must stay inert, even if a caller still holds it.
       await first.act(command(5))

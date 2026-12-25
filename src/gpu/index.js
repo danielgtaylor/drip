@@ -504,6 +504,7 @@ export function controller(studio, ps, refresh, reconnect) {
       return !!moving || (!!page && !mirror && !synced)
     },
     isWet: (l) => (page && !mirror && page.layer === l ? page.wet : undefined),
+    clock: (l) => (page && !mirror && page.layer === l ? page.tick : undefined),
     display(s, refresh = false) {
       if (!page || page.layer !== s.layer) return
       // Thumbnails and snapshots read the canvas on every panel render.

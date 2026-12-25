@@ -7,7 +7,9 @@
   import { programs } from '../src/gpu/device.js'
   import { controller } from '../src/gpu/index.js'
   import { accelerate } from '../src/gpu/replay.js'
-  import { Studio, restore } from '../src/studio.ts'
+  import { Studio, replayWork, restore } from '../src/studio.ts'
+  import { cache, resume } from '../src/cache.ts'
+  import { serializeProject } from '../src/recovery.ts'
   import { defaultBrush, defaultWater } from '../src/materials.ts'
 
   function check(value, message) {
@@ -27,7 +29,10 @@
     check(!cells, `${cells} values differ between live and replay`)
   }
 
-  async function session(ps, seed, tilts) {
+  let sealed = 0
+  // Save the tiles during the first wash or after it dried, then check
+  // that they lead to the same paint as well.
+  async function session(ps, seed, tilts, savedWet) {
     const studio = new Studio({ name: 'Replay', width: 320, height: 256, paper: 'cold', sample: false })
     const live = studio.live = controller(studio, ps, () => {})
     try {
@@ -51,10 +56,22 @@
           await live.draw({ x: 50 + j * 31, y: 60 + i * 32 + 19 * Math.sin(j), pressure: .8 }, performance.now())
         await live.finish()
       }
+      async function save() {
+        await live.sync()
+        check(await cache(studio, serializeProject(studio.project), 1), 'The tiles were not saved')
+      }
+      const copy = ({ phase, runs, tiles }) => ({
+        phase, runs: structuredClone(runs), tiles: new Map(Array.from(tiles, ([key, tile]) => [key, tile.clone()])),
+      })
+      const before = [], stains = []
       for (const [i, tilt] of tilts.entries()) {
         studio.tilt = tilt
+        await live.sync()
+        before.push(copy(studio.current.layer))
         await stroke(i)
+        stains.push(studio.residue)
         for (let n = 0; n < 21; n++) check(await step(), 'The wash dried too soon')
+        if (!i && savedWet) await save()
         if (i === tilts.length - 1) break
         // Let the sheet dry out, then add the steps a slower device can
         // queue before its wetness readback lands. Three beyond a multiple
@@ -69,17 +86,47 @@
         for (let n = 0; n < 16 || flow[0] % 8 !== 3; n++) await step(true)
         await page.checkWet()
         check(!page.wet, 'The dry interval is still wet')
+        if (!i && !savedWet) await save()
       }
       check(studio.log.every(e => e.gpu), 'A stroke did not run on the GPU')
       const project = JSON.parse(JSON.stringify(studio.project))
       await live.sync()
       check(studio.live, 'Unexpected CPU fallback')
-      let accelerated = false
+      let accelerated = false, stained
+      // Save one state on the way. It must hold the stain left on the brush.
+      const states = { save: async (s, { log }) => { stained = [log.length, s.residue] } }
+      const edits = tilts.length - 1
+      const stops = new Map([[replayWork(project.log.slice(0, edits)), edits]])
       const replayed = await restore(project, {
-        accelerate: async (...args) => (accelerated = await accelerate(...args)),
+        accelerate: async (_studio, _project, tail, options, total) =>
+          (accelerated = await accelerate(_studio, _project, tail, { ...options, states, stops }, total)),
       })
       check(accelerated, 'GPU replay unavailable')
+      check(stains.every(Boolean) && new Set(stains.map(String)).size > 1, 'The brush stayed clean')
+      check(String(stained) === String([edits, stains[edits - 1]]), 'The saved state has another stain')
+      check(String(replayed.residue) === String(stains.at(-1)), 'The replay left another stain')
       compare(studio.current.layer, replayed.current.layer)
+      let start
+      const near = await restore(project, {
+        accelerate: async (_studio, _project, tail, ...args) => {
+          start = project.log.length - tail.entries.length
+          return accelerate(_studio, _project, tail, ...args)
+        },
+        states: { nearest: (...args) => resume(args[0], 1), save: async () => {} },
+      })
+      check(start === 1, 'The replay did not start from the saved tiles')
+      compare(studio.current.layer, near.current.layer)
+      // Undo and Redo swap only the values that each stroke changed.
+      const end = copy(studio.current.layer)
+      for (const state of before.reverse()) {
+        await live.undo()
+        if (studio.future.at(-1).film?.partial) sealed++
+        await live.sync()
+        compare(state, studio.current.layer)
+      }
+      for (const _ of before) await live.redo()
+      await live.sync()
+      compare(end, studio.current.layer)
     } finally { live.close() }
   }
 
@@ -87,9 +134,10 @@
     const ps = await programs()
     check(ps, 'WebGPU unavailable')
     const level = { x: 0, y: 0 }, down = { x: 0, y: .3 }, diagonal = { x: .24, y: .64 }
-    await session(ps, 410, [level, level])
-    await session(ps, 733, [down, diagonal])
-    await session(ps, 958, [diagonal, level, diagonal])
+    await session(ps, 410, [level, level], true)
+    await session(ps, 733, [down, diagonal], false)
+    await session(ps, 958, [diagonal, level, diagonal], true)
+    check(sealed, 'Every Undo restored a whole film')
   }
   const status = document.querySelector('p')
   run().then(() => status.textContent = 'Passed', error => {

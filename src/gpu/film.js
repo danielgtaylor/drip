@@ -235,7 +235,9 @@ export async function snapshot(page) {
   }
 }
 
-// A checkpoint becomes immutable at the next contact. Keep only the cells
+// The size of a Row in compact.wgsl.
+const rowBytes = 36
+// A checkpoint becomes immutable at the next contact. Keep only the values
 // that changed, including cells reached by a drip far outside the brush.
 async function seal(page, buffers, tick, wet, air) {
   const { ps, state, damp, traps, count, list, layer } = page
@@ -246,38 +248,40 @@ async function seal(page, buffers, tick, wet, air) {
       size,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
     })
-  const info = alloc(12),
-    ranges = alloc(count * 1024)
-  const base = { 1: state, 2: damp, 3: index, 4: saved, 5: grain, 6: traps, 7: ranges }
+  const info = alloc(16),
+    table = alloc(count * 128 * rowBytes)
+  const base = { 1: state, 2: damp, 3: index, 4: saved, 5: grain, 6: traps, 7: table }
   const enc = d.createCommandEncoder()
   const scan = enc.beginComputePass()
   dispatch(scan, ps.compare, bind(d, ps.compare, { 0: info, ...base }), 128, count)
   scan.end()
-  enc.copyBufferToBuffer(channels, 4, info, 4, 4)
-  enc.copyBufferToBuffer(list, 4, info, 8, 4)
+  enc.copyBufferToBuffer(channels, 4, info, 8, 4)
+  enc.copyBufferToBuffer(list, 4, info, 12, 4)
   const [stats] = await read(d, enc, [info])
-  const [n, oldRuns, newRuns] = new Uint32Array(stats)
+  const [n, changed, oldRuns, newRuns] = new Uint32Array(stats)
   info.destroy()
-  const size = Math.max(1, n) * 32
+  const size = Math.max(1, changed) * 4
   // A change to almost every cell can be larger than the original film.
-  if (size > d.limits.maxStorageBufferBindingSize || size > saved.size + index.size + grain.size) {
-    ranges.destroy()
+  if (size > d.limits.maxStorageBufferBindingSize || size + n * rowBytes > saved.size + index.size + grain.size) {
+    table.destroy()
     return
   }
-  const delta = alloc(size)
+  const rows = alloc(Math.max(1, n) * rowBytes),
+    words = alloc(size)
   const pack = d.createCommandEncoder()
   const pass = pack.beginComputePass()
-  dispatch(pass, ps.packChanges, bind(d, ps.packChanges, { ...base, 8: delta }), 32, count)
+  dispatch(pass, ps.packChanges, bind(d, ps.packChanges, { ...base, 8: words }), 256, Math.ceil(n / 256))
   pass.end()
+  pack.copyBufferToBuffer(table, 0, rows, 0, rows.size)
   const paths = oldRuns || newRuns ? alloc(channels.size) : null
   if (paths) pack.copyBufferToBuffer(channels, 0, paths, 0, channels.size)
   // Keep sparse velocity with the same reversible edit as the film.
   const wind = air.size ? alloc(air.size) : null
   if (wind) pack.copyBufferToBuffer(buffers[4], 0, wind, 0, air.size)
   d.queue.submit([pack.finish()])
-  ranges.destroy()
+  table.destroy()
 
-  let parts = paths ? [delta, paths] : [delta]
+  let parts = paths ? [rows, words, paths] : [rows, words]
   const airIndex = parts.length
   if (wind) parts.push(wind)
   const bytes = parts.slice(0, airIndex).reduce((sum, b) => sum + b.size, 0)
@@ -314,8 +318,9 @@ async function seal(page, buffers, tick, wet, air) {
         dispatch(
           pass,
           ps.flip,
-          bind(d, ps.flip, { 1: p.state, 2: p.damp, 6: p.traps, 8: parts[0] }),
-          Math.ceil(n / 128),
+          bind(d, ps.flip, { 1: p.state, 2: p.damp, 6: p.traps, 7: parts[0], 8: parts[1] }),
+          256,
+          Math.ceil(n / 256),
         )
         pass.end()
       }
@@ -323,8 +328,8 @@ async function seal(page, buffers, tick, wet, air) {
       if (paths) {
         tmp = alloc(p.list.size)
         enc.copyBufferToBuffer(p.list, 0, tmp, 0, tmp.size)
-        enc.copyBufferToBuffer(parts[1], 0, p.list, 0, tmp.size)
-        enc.copyBufferToBuffer(tmp, 0, parts[1], 0, tmp.size)
+        enc.copyBufferToBuffer(parts[2], 0, p.list, 0, tmp.size)
+        enc.copyBufferToBuffer(tmp, 0, parts[2], 0, tmp.size)
       } else enc.clearBuffer(p.list, 0, 16)
       const nextAir = airStamp(p.air)
       const nextWind = nextAir.size ? alloc(nextAir.size) : null

@@ -19,6 +19,7 @@ export interface Live {
   advance(deadline: number): boolean
   showWater(value: boolean): void
   isWet(layer: Layer): boolean | undefined
+  clock(layer: Layer): number | undefined
   zoom(art: HTMLElement, canvas: HTMLCanvasElement): { request(): void; close(): void }
   render(): void
   display(sheet: Sheet, refresh?: boolean): HTMLCanvasElement | undefined

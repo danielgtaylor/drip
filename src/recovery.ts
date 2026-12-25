@@ -1,3 +1,4 @@
+import type { Layer } from './paint.ts'
 import type { Entry, Flow, Project, Studio } from './studio.ts'
 
 // Only ignore a fault when every identifiable script belongs to another
@@ -66,7 +67,7 @@ export function serializeProject(project: Project) {
 // A wet painting may have continued to flow after the last tile snapshot.
 // Only reuse pixels if every brush sample and simulation step that produced
 // them still matches. A stroke in progress is never a checkpoint.
-export function remainingHistory(before: Project, after: Project) {
+export function remainingHistory(before: Project, after: Project): HistoryTail | undefined {
   const a = before.spec,
     b = after.spec
   if (
@@ -121,12 +122,24 @@ export function remainingHistory(before: Project, after: Project) {
   return { extra, entries: after.log.slice(start) }
 }
 
-export type HistoryTail = { extra: Flow[]; entries: Entry[] }
+// A saved GPU sheet also carries its step count. Diagonal flow depends on
+// all of it, not just on the phase kept with the layer.
+export type HistoryTail = { extra: Flow[]; entries: Entry[]; clock?: { layer: Layer; tick: number } }
 export type RestoreOptions = {
+  states?: SavedStates
+  // How much work is done where a rebuild saves a state, with its edits.
+  stops?: Map<number, number>
   accelerate?: (studio: Studio, project: Project, tail: HistoryTail, options: RestoreOptions, total: number) => Promise<boolean>
   keepUndo?: number
   progress?: (fraction: number) => void
   signal?: AbortSignal
+}
+
+// The saved tiles of a painting. A rebuild starts from the nearest state
+// and leaves more behind on a long way.
+export type SavedStates = {
+  nearest: (project: Project, keepUndo: number) => Promise<{ studio: Studio; tail: HistoryTail } | undefined>
+  save: (studio: Studio, project: Project, clock?: HistoryTail['clock']) => Promise<unknown>
 }
 
 // Keep a stalled browser API from blocking startup or video export.
